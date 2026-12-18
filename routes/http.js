@@ -679,21 +679,15 @@ export function createHttpHandler(deps) {
               });
             }
             if (route === '/ack' && req.method === 'POST') {
-              // Acknowledging must also advance each subgroup's watermark.
-              // Clearing the list alone leaves lastSeen untouched, so the next
-              // background check rediscovers the same episodes and the banner
-              // comes back.
+              // 推进水位 + 清空列表必须是一个原子操作（store.ackUpdates）：
+              // 否则并发的 checkAll 可能在两步之间写入新提醒又被清掉，或者
+              // 反过来把刚点掉的旧提醒写回来。
               try {
-                const { updates } = await store.getLastUpdates();
-                for (const u of updates) {
-                  const newest = (u.episodes || []).reduce((max, e) => Math.max(max, Number(e.episode) || 0), 0);
-                  if (newest > (Number(u.lastSeen) || 0)) {
-                    await store.advanceGroup(u.title, u.subgroupName, newest);
-                  }
-                }
-              } catch { /* best-effort */ }
-              await store.setLastUpdates([]);
-              return send(res, 200, { ok: true });
+                const r = await store.ackUpdates();
+                return send(res, 200, { ok: true, acked: r.acked });
+              } catch (err) {
+                return send(res, 200, { ok: false, reason: err?.message || 'ack 失败' });
+              }
             }
             if (route === '/downloader-scan' && req.method === 'POST') {
               const cfg = await loadConfig();

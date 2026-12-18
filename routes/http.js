@@ -18,6 +18,7 @@ import { createQbittorrentClient } from '../lib/qbittorrent.js';
 import { createBitCometClient } from '../lib/bitcomet.js';
 import { resolveAirDate } from '../lib/airdate.js';
 import { normWeekday, mapLimit } from '../core/util.js';
+import { zhError } from '../lib/zh.js';
 import { infohashFromTorrent } from '../core/sources-more.js';
 
 const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -92,7 +93,7 @@ export function createHttpHandler(deps) {
       } catch (err) {
         return {
           id: src.id, label: src.label,
-          ok: false, reason: err?.message || '探测失败', ms: Date.now() - started,
+          ok: false, reason: zhError(err), ms: Date.now() - started,
         };
       }
     }));
@@ -130,7 +131,7 @@ export function createHttpHandler(deps) {
                 res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
                 return res.end(data);
               } catch {
-                return send(res, 404, { ok: false, reason: 'not found' });
+                return send(res, 404, { ok: false, reason: '接口不存在' });
               }
             }
             if (route === '/catalog-status' && req.method === 'GET') {
@@ -155,7 +156,7 @@ export function createHttpHandler(deps) {
               try {
                 incoming = JSON.parse(await fs.readFile(file, 'utf8'));
               } catch (err) {
-                return send(res, 200, { ok: false, reason: '读取失败：' + (err && err.message ? err.message : String(err)) });
+                return send(res, 200, { ok: false, reason: '读取失败：' + zhError(err) });
               }
               if (!incoming || typeof incoming !== 'object') {
                 return send(res, 200, { ok: false, reason: '文件内容不是索引对象' });
@@ -205,14 +206,14 @@ export function createHttpHandler(deps) {
                   await saveBgmIndex(index);
                   return send(res, 200, { ok: true, entries: Object.keys(index).length });
                 } catch (err) {
-                  lastErr = err && err.message ? err.message : String(err);
+                  lastErr = zhError(err);
                 }
               }
               return send(res, 200, { ok: false, reason: lastErr || '下载失败' });
             }
             if (route === '/resolve-names' && req.method === 'GET') {
               const q = u.searchParams.get('q') || '';
-              if (!q) return send(res, 400, { ok: false, reason: 'q is required' });
+              if (!q) return send(res, 400, { ok: false, reason: '缺少关键词（q）' });
               const e = await detectEnv();
               const cfg = await loadConfig();
               const result = await resolveNames(q, {
@@ -225,7 +226,7 @@ export function createHttpHandler(deps) {
             }
             if (route === '/nyaa-hash' && req.method === 'GET') {
               const id = u.searchParams.get('id') || '';
-              if (!id) return send(res, 400, { ok: false, reason: 'id is required' });
+              if (!id) return send(res, 400, { ok: false, reason: '缺少 id' });
               const e = await detectEnv();
               const cfg = await loadConfig();
               if (!e.nyaaOk) return send(res, 200, { ok: false, reason: 'Nyaa 不可达' });
@@ -239,7 +240,7 @@ export function createHttpHandler(deps) {
             if (route === '/nyaa-search' && req.method === 'GET') {
               const q = u.searchParams.get('q') || '';
               const category = u.searchParams.get('c') || '1_0';
-              if (!q) return send(res, 400, { ok: false, reason: 'q is required' });
+              if (!q) return send(res, 400, { ok: false, reason: '缺少关键词（q）' });
               const e = await detectEnv();
               const cfg = await loadConfig();
               if (!e.nyaaOk) return send(res, 200, { ok: false, reason: 'Nyaa 不可达：需要代理，或在设置里填镜像' });
@@ -264,7 +265,7 @@ export function createHttpHandler(deps) {
               // acg.rip 的搜索结果页没有 hash；下载 .torrent 后从 bencode 的
               // info 字典算 SHA-1（点单/下载需要 40 位 hex）。
               const id = String(u.searchParams.get('id') || '').replace(/\D/g, '');
-              if (!id) return send(res, 400, { ok: false, reason: 'id is required' });
+              if (!id) return send(res, 400, { ok: false, reason: '缺少 id' });
               const cfg = await loadConfig();
               try {
                 const acgBase = String(cfg.acgripBase || 'https://acg.rip').replace(/\/+$/, '');
@@ -279,7 +280,7 @@ export function createHttpHandler(deps) {
                 if (!hash) return send(res, 200, { ok: false, reason: '解析 .torrent 失败' });
                 return send(res, 200, { ok: true, id, hash, magnet: `magnet:?xt=urn:btih:${hash}` });
               } catch (err) {
-                return send(res, 200, { ok: false, reason: 'acg.rip 请求失败：' + (err?.message || err) });
+                return send(res, 200, { ok: false, reason: 'acg.rip 请求失败：' + zhError(err) });
               }
             }
             if (route === '/source-list' && req.method === 'GET') {
@@ -289,7 +290,7 @@ export function createHttpHandler(deps) {
               // 统一资源搜索：source 决定走哪个 adapter，filters 按源声明透传。
               const src = u.searchParams.get('source') || 'mikan';
               const q = (u.searchParams.get('q') || '').trim();
-              if (!q) return send(res, 400, { ok: false, reason: 'q is required' });
+              if (!q) return send(res, 400, { ok: false, reason: '缺少关键词（q）' });
               if (!sources) return send(res, 200, { ok: false, reason: '搜索源未初始化', items: [], total: 0 });
               const filters = {};
               for (const k of ['type', 'subtitle', 'publisher', 'fansub', 'category', 'provider', 'preset']) {
@@ -370,7 +371,7 @@ export function createHttpHandler(deps) {
             if (route === '/resources' && req.method === 'GET') {
               const bangumiId = u.searchParams.get('bangumiId') || '';
               const subgroupId = u.searchParams.get('subgroupId') || '';
-              if (!bangumiId) return send(res, 400, { ok: false, reason: 'bangumiId is required' });
+              if (!bangumiId) return send(res, 400, { ok: false, reason: '缺少 bangumiId' });
               await detectEnv();
               const cfg = await loadConfig();
               const q = `/RSS/Bangumi?bangumiId=${encodeURIComponent(bangumiId)}${subgroupId ? `&subgroupid=${encodeURIComponent(subgroupId)}` : ''}`;
@@ -436,7 +437,7 @@ export function createHttpHandler(deps) {
                 });
               } catch (err) {
                 return send(res, 200, {
-                  ok: false, dir: raw, reason: err.message,
+                  ok: false, dir: raw, reason: zhError(err),
                   parent: null, dirs: [], files: [],
                 });
               }
@@ -578,7 +579,7 @@ export function createHttpHandler(deps) {
                   });
                   results.push({ ...pair, ...result });
                 } catch (err) {
-                  results.push({ ...pair, ok: false, reason: err && err.message ? err.message : String(err) });
+                  results.push({ ...pair, ok: false, reason: zhError(err) });
                 }
               }
               return send(res, 200, {
@@ -600,7 +601,7 @@ export function createHttpHandler(deps) {
                 const result = await scanBiliCache(dir, { outputRoot: outRoot });
                 return send(res, 200, result);
               } catch (err) {
-                return send(res, 200, { ok: false, reason: err && err.message ? err.message : String(err) });
+                return send(res, 200, { ok: false, reason: zhError(err) });
               }
             }
             if (route === '/bili-convert' && req.method === 'POST') {
@@ -637,7 +638,7 @@ export function createHttpHandler(deps) {
                 });
                 return send(res, 200, { ...result, outputRoot: outRoot });
               } catch (err) {
-                return send(res, 200, { ok: false, reason: err && err.message ? err.message : String(err) });
+                return send(res, 200, { ok: false, reason: zhError(err) });
               }
             }
             if (route === '/download' && req.method === 'POST') {
@@ -645,7 +646,7 @@ export function createHttpHandler(deps) {
               const inputs = Array.isArray(body.hashes)
                 ? body.hashes
                 : (Array.isArray(body.magnets) ? body.magnets : []);
-              if (inputs.length === 0) return send(res, 400, { ok: false, reason: 'hashes is required' });
+              if (inputs.length === 0) return send(res, 400, { ok: false, reason: '缺少 hashes' });
               const cfg = await loadConfig();
               if (!cfg.savePath) {
                 return send(res, 200, { ok: false, reason: '未配置下载目录（savePath），请先在插件配置中设置' });
@@ -686,7 +687,7 @@ export function createHttpHandler(deps) {
                 const r = await store.ackUpdates();
                 return send(res, 200, { ok: true, acked: r.acked });
               } catch (err) {
-                return send(res, 200, { ok: false, reason: err?.message || 'ack 失败' });
+                return send(res, 200, { ok: false, reason: zhError(err) });
               }
             }
             if (route === '/downloader-scan' && req.method === 'POST') {
@@ -731,7 +732,7 @@ export function createHttpHandler(deps) {
                   try {
                     r = await createBitCometClient({ base, user, password, proxy: '' }).checkAuth();
                   } catch (err) {
-                    r = { ok: false, reason: err.message };
+                    r = { ok: false, reason: zhError(err) };
                   }
                   tried.push({ type: 'bitcomet', port, ok: r.ok, reason: r.reason || '' });
                   if (r.ok) return { type: 'bitcomet', port, base };
@@ -809,7 +810,7 @@ export function createHttpHandler(deps) {
             if (route === '/bangumi-info' && req.method === 'GET') {
               const bangumiId = u.searchParams.get('bangumiId') || '';
               const fallbackTitle = u.searchParams.get('title') || '';
-              if (!bangumiId) return send(res, 400, { ok: false, reason: 'bangumiId is required' });
+              if (!bangumiId) return send(res, 400, { ok: false, reason: '缺少 bangumiId' });
               await detectEnv();
               const cfg = await loadConfig();
               let info = { id: bangumiId, title: fallbackTitle, weekday: '', startDate: '', subgroups: [], hasWorks: false };
@@ -838,7 +839,7 @@ export function createHttpHandler(deps) {
             }
             if (route === '/search' && req.method === 'GET') {
               const q = u.searchParams.get('q') || '';
-              if (!q) return send(res, 400, { ok: false, reason: 'q is required' });
+              if (!q) return send(res, 400, { ok: false, reason: '缺少关键词（q）' });
               return send(res, 200, await searchReleases(q));
             }
             if (route === '/works' && req.method === 'GET') {
@@ -846,7 +847,7 @@ export function createHttpHandler(deps) {
               const subgroupId = u.searchParams.get('subgroupId') || '';
               const subgroupName = u.searchParams.get('subgroupName') || '';
               const limit = u.searchParams.get('limit') || '60';
-              if (!bangumiId) return send(res, 400, { ok: false, reason: 'bangumiId is required' });
+              if (!bangumiId) return send(res, 400, { ok: false, reason: '缺少 bangumiId' });
               return send(res, 200, await works(bangumiId, subgroupId, limit));
             }
             if (route === '/subscribe-group' && req.method === 'POST') {
@@ -929,7 +930,7 @@ export function createHttpHandler(deps) {
                 try { proxy = parseProxy(cand); } catch { continue; }
                 if (!proxy) continue;
                 if (!(await probePort(proxy.host, proxy.port, 1200))) {
-                  tried.push({ cand, ok: false, reason: 'port-closed' });
+                  tried.push({ cand, ok: false, reason: '端口未开放' });
                   continue;
                 }
                 const bgm = await probeProxy(cand, 'https://api.bgm.tv/v0/subjects/274243', 6000);
@@ -954,7 +955,7 @@ export function createHttpHandler(deps) {
             if (route === '/order/add' && req.method === 'POST') {
               const body = await readBody(req);
               const items = Array.isArray(body.items) ? body.items : [];
-              if (items.length === 0) return send(res, 400, { ok: false, reason: 'items is required' });
+              if (items.length === 0) return send(res, 400, { ok: false, reason: '缺少 items' });
               if (body.sessionId) await store.setActiveSession(body.sessionId);
               return send(res, 200, { ok: true, ...(await store.addOrderItems(body.sessionId || '', items)) });
             }
@@ -965,7 +966,7 @@ export function createHttpHandler(deps) {
             }
             if (route === '/order/remove' && req.method === 'POST') {
               const body = await readBody(req);
-              if (!body.hash) return send(res, 400, { ok: false, reason: 'hash is required' });
+              if (!body.hash) return send(res, 400, { ok: false, reason: '缺少 hash' });
               return send(res, 200, { ok: true, ...(await store.removeOrderItem(body.sessionId || '', body.hash)) });
             }
             if (route === '/order/confirm' && req.method === 'POST') {
@@ -1015,9 +1016,9 @@ export function createHttpHandler(deps) {
               resetEnv();
               return send(res, 200, { ok: true, proxy: '' });
             }
-            return send(res, 404, { ok: false, reason: `unknown route ${route}` });
+            return send(res, 404, { ok: false, reason: `接口不存在：${route}` });
           } catch (err) {
-            return send(res, 500, { ok: false, reason: err.message });
+            return send(res, 500, { ok: false, reason: zhError(err) });
           }
   };
 }

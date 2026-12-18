@@ -6,6 +6,7 @@
  */
 import crypto from 'node:crypto';
 import { defineSource, normalizeItem, normalizeHash, matchesFansub } from './source.js';
+import { zhError } from '../lib/zh.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
@@ -135,7 +136,7 @@ function makeProbe(req, loadConfig, key, fallback, path) {
       const r = await req(base + path);
       return r.status >= 200 && r.status < 300 ? { ok: true } : { ok: false, reason: `HTTP ${r.status}` };
     } catch (err) {
-      return { ok: false, reason: err?.message || '请求失败' };
+      return { ok: false, reason: zhError(err) };
     }
   };
 }
@@ -206,7 +207,7 @@ export function createAnimeGardenSource({ fetchText, loadConfig, getEnv }) {
         items = items.slice(0, cap);
         return { ok: true, items, total: items.length };
       } catch (err) {
-        return { ok: false, items: [], total: 0, reason: 'Anime Garden 请求失败：' + (err?.message || err) };
+        return { ok: false, items: [], total: 0, reason: 'Anime Garden 请求失败：' + zhError(err) };
       }
     },
   });
@@ -269,7 +270,7 @@ export function createBangumiMoeSource({ fetchText, loadConfig, getEnv }) {
         const filtered = applyFansub(items, filters.fansub).slice(0, cap);
         return { ok: true, items: filtered, total: filters.fansub ? filtered.length : (Number(j.count) || filtered.length) };
       } catch (err) {
-        return { ok: false, items: [], total: 0, reason: 'Bangumi Moe 请求失败：' + (err?.message || err) };
+        return { ok: false, items: [], total: 0, reason: 'Bangumi Moe 请求失败：' + zhError(err) };
       }
     },
   });
@@ -337,7 +338,7 @@ export function createDmhySource({ fetchText, loadConfig, getEnv }) {
         const items = applyFansub(parseDmhyRows(r.body), filters.fansub).slice(0, cap);
         return { ok: true, items, total: items.length };
       } catch (err) {
-        return { ok: false, items: [], total: 0, reason: 'dmhy 请求失败：' + (err?.message || err) };
+        return { ok: false, items: [], total: 0, reason: 'dmhy 请求失败：' + zhError(err) };
       }
     },
   });
@@ -402,7 +403,7 @@ export function createAcgripSource({ fetchText, loadConfig, getEnv }) {
         const items = applyFansub(parseAcgripRows(r.body), filters.fansub).slice(0, cap);
         return { ok: true, items, total: items.length };
       } catch (err) {
-        return { ok: false, items: [], total: 0, reason: 'acg.rip 请求失败：' + (err?.message || err) };
+        return { ok: false, items: [], total: 0, reason: 'acg.rip 请求失败：' + zhError(err) };
       }
     },
   });
@@ -472,7 +473,7 @@ export function createAnibtSource({ fetchText, loadConfig, getEnv }) {
         const totalM = /newznab:response\b[^>]*total="(\d+)"/i.exec(r.body);
         return { ok: true, items, total: filters.fansub ? items.length : (totalM ? Number(totalM[1]) : items.length) };
       } catch (err) {
-        return { ok: false, items: [], total: 0, reason: 'AniBT 请求失败：' + (err?.message || err) };
+        return { ok: false, items: [], total: 0, reason: 'AniBT 请求失败：' + zhError(err) };
       }
     },
   });

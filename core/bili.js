@@ -11,6 +11,7 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { zhError } from '../lib/zh.js';
 
 const M4S_EXT = /\.m4s$/i;
 const VIDEO_NAME = /(?:^|[^a-z])(?:video|视频|v)(?:[^a-z]|$)/i;
@@ -267,7 +268,7 @@ export async function convertBiliItem({ video, audio, out, ffmpeg, timeout = 600
     inputs = { video: nv?.path || '', audio: na?.path || '' };
   } catch (err) {
     for (const t of temps) { try { await fs.unlink(t); } catch { /* ignore */ } }
-    return { ok: false, reason: '修 m4s 头失败：' + (err?.message || err) };
+    return { ok: false, reason: '修 m4s 头失败：' + zhError(err) };
   }
 
   const cleanTemps = async () => {
@@ -330,7 +331,7 @@ export async function convertBiliItem({ video, audio, out, ffmpeg, timeout = 600
   const moveErr = await moveIntoPlace(tmp, out);
   if (moveErr) {
     try { await fs.unlink(tmp); } catch { /* ignore */ }
-    return { ok: false, reason: '写入输出文件失败：' + (moveErr?.message || moveErr) };
+    return { ok: false, reason: '写入输出文件失败：' + zhError(moveErr) };
   }
 
   return {

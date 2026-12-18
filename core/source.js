@@ -17,6 +17,8 @@
  */
 
 /** 统一后的筛选项名字，界面按源声明显示对应控件。 */
+import { zhError } from '../lib/zh.js';
+
 export const FILTER_KEYS = ['type', 'subtitle', 'publisher', 'fansub', 'category', 'provider', 'preset'];
 
 /** 源能力（0.4.0 只用到 search，其余为后续预留）。 */
@@ -239,7 +241,7 @@ export function createSourceRegistry(sources = []) {
       } catch (err) {
         return {
           ok: false, source: src.id,
-          reason: `${src.label || src.id} 搜索失败：${err && err.message ? err.message : err}`,
+          reason: `${src.label || src.id} 搜索失败：${zhError(err)}`,
           items: [], total: 0,
         };
       }

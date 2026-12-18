@@ -10,7 +10,7 @@ test('代理路径：非法 URL 必须 reject，而不是 unhandled rejection �
   const t = Date.now();
   await assert.rejects(
     () => fetchText('dongmanhuayuan.myheartsite.com/', { proxy: 'socks5://127.0.0.1:1', timeout: 2000 }),
-    /Invalid URL/,
+    /地址格式不正确/,
   );
   assert.ok(Date.now() - t < 1500, '应该立刻 reject，不能挂着');
 });

@@ -17,6 +17,7 @@ import path from 'node:path';
 import { listVideoFiles, parseMediaFile } from '../lib/library.js';
 import { loadBgmIndex, lookupTitle } from '../lib/bgmdata.js';
 import { loadCatalog, findSeriesInCatalog } from '../lib/catalog.js';
+import { zhError } from '../lib/zh.js';
 import { normTitle } from './util.js';
 import {
   STAGING_DIR,
@@ -176,7 +177,7 @@ export function createMediaLibrary({ loadConfig, saveConfig, getEnv, resolveName
           await fs.rename(p.file, dest);
           moved.push(p.targetFolder);
         } catch (err) {
-          failed.push({ file: path.basename(p.file), reason: err && err.message ? err.message : String(err) });
+          failed.push({ file: path.basename(p.file), reason: zhError(err) });
         }
       }
     }

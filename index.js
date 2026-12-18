@@ -57,6 +57,7 @@ import { createBitCometClient } from './lib/bitcomet.js';
 import { createQbittorrentClient } from './lib/qbittorrent.js';
 import { resolveAirDate } from './lib/airdate.js';
 import * as store from './lib/store.js';
+import { zhError } from './lib/zh.js';
 import { probeProxy, parseProxy, probePort, fetchText } from './lib/net.js';
 import { fmtSize, mapLimit, normWeekday, normTitle, matchesSeries, matchesSubgroup } from './core/util.js';
 import {
@@ -295,7 +296,7 @@ export async function apply(ctx) {
         reason: auth.reason || '',
       };
     } catch (err) {
-      return { type, ok: false, reason: err.message };
+      return { type, ok: false, reason: zhError(err) };
     }
   }
   async function checkAll() {

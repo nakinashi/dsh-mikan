@@ -7,6 +7,7 @@
  */
 import path from 'node:path';
 import { defineTool } from '../lib/tooldef.js';
+import { zhError } from '../lib/zh.js';
 import { loadCatalog, indexedSeasons } from '../lib/catalog.js';
 import { scanLibrary } from '../lib/library.js';
 import { magnetFromHash, hashFromLink } from '../lib/mikan.js';
@@ -182,7 +183,7 @@ export function registerTools(ctx, deps) {
             await saveBgmIndex(index);
             return { action, ok: true, entries: Object.keys(index).length, source: url };
           } catch (err) {
-            lastErr = err && err.message ? err.message : String(err);
+            lastErr = zhError(err);
           }
         }
         return { action, ok: false, reason: lastErr || '下载失败' };
@@ -677,7 +678,7 @@ export function registerTools(ctx, deps) {
           } catch (err) {
             results.push({
               video: pair.video, subtitles: subs, ok: false,
-              reason: err && err.message ? err.message : String(err),
+              reason: zhError(err),
             });
           }
         }
@@ -716,7 +717,7 @@ export function registerTools(ctx, deps) {
               results.push(await processCoverOnly({ video, cover, mkv }));
             }
           } catch (err) {
-            results.push({ video, ok: false, reason: err && err.message ? err.message : String(err) });
+            results.push({ video, ok: false, reason: zhError(err) });
           }
         }
         const done = results.filter((r) => r.ok).length;

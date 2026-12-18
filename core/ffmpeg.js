@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { zhError } from '../lib/zh.js';
 
 const execFileAsync = promisify(execFile);
 const PROBE_TIMEOUT = 5000;
@@ -161,7 +162,7 @@ export async function processCoverMp4({ video, cover, ffmpeg }) {
     // 回滚：新文件没放到位就把备份还原
     try { if (fsSync.existsSync(backup) && !fsSync.existsSync(video)) fsSync.renameSync(backup, video); } catch { /* ignore */ }
     try { if (fsSync.existsSync(tmp)) fsSync.unlinkSync(tmp); } catch { /* ignore */ }
-    return { ok: false, video, reason: '替换原文件失败：' + (err?.message || err) };
+    return { ok: false, video, reason: '替换原文件失败：' + zhError(err) };
   }
 
   return { ok: true, video, mode: 'remux', name: 'attached_pic' };

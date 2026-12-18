@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
 
     async function getJson(path, init) {
       const res = await fetch(API + path, init);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) throw new Error('请求失败（HTTP ' + res.status + '）');
       return res.json();
     }
 
@@ -486,8 +486,7 @@ window.__ModuleLoader__.load({
               },
                 h('option', { value: '' }, label + '：全部'),
                 options.map((o) => h('option', { key: o.value, value: o.value }, o.label)));
-            }),
-            active.needsProxy ? h('span', { style: { ...muted, fontSize: 11 } }, '该源需要代理') : null) : null));
+            })) : null));
     }
 
     /**

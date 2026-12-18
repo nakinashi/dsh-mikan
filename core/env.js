@@ -15,6 +15,7 @@ import { BGM_API, NYAA_OFFICIAL } from '../lib/constants.js';
 import { fetchBgmMirrors } from '../lib/mirrors.js';
 import { detectMikanSource } from '../lib/mikan.js';
 import { probeProxy } from '../lib/net.js';
+import { zhError } from '../lib/zh.js';
 
 const ENV_TTL = 60 * 1000;
 /** 探测失败时只缓存很短时间，避免一次网络抖动让状态条红一分钟。 */
@@ -50,7 +51,7 @@ export function createEnvProbe({ loadConfig, logger } = {}) {
           bgmReason = r.reason || 'unreachable';
         }
       } catch (err) {
-        bgmReason = err.message;
+        bgmReason = zhError(err);
       }
       return { bgmOk, bgmReason, bgmBase, bgmViaProxy };
     }
@@ -67,7 +68,7 @@ export function createEnvProbe({ loadConfig, logger } = {}) {
           bgmReason = r.reason || 'unreachable';
         }
       } catch (err) {
-        bgmReason = err.message;
+        bgmReason = zhError(err);
       }
     }
     if (!bgmOk) {
@@ -100,7 +101,7 @@ export function createEnvProbe({ loadConfig, logger } = {}) {
           bgmReason = r.reason || 'unreachable';
         }
       } catch (err) {
-        bgmReason = err.message;
+        bgmReason = zhError(err);
       }
     }
     return { bgmOk, bgmReason, bgmBase, bgmViaProxy };
@@ -159,10 +160,10 @@ export function createEnvProbe({ loadConfig, logger } = {}) {
     // 任何一路失败都必须自己兜底，否则 Promise.all 会把整次探测拖垮。
     const [bgm, nyaa] = await Promise.all([
       probeBgm(cfg, proxy).catch((err) => ({
-        bgmOk: false, bgmReason: err?.message || 'probe failed', bgmBase: BGM_API, bgmViaProxy: false,
+        bgmOk: false, bgmReason: zhError(err), bgmBase: BGM_API, bgmViaProxy: false,
       })),
       probeNyaa(cfg, proxy).catch((err) => ({
-        nyaaOk: false, nyaaReason: err?.message || 'probe failed', nyaaBase: NYAA_OFFICIAL, nyaaViaProxy: false,
+        nyaaOk: false, nyaaReason: zhError(err), nyaaBase: NYAA_OFFICIAL, nyaaViaProxy: false,
       })),
     ]);
 
@@ -172,7 +173,7 @@ export function createEnvProbe({ loadConfig, logger } = {}) {
     }).catch((err) => ({
       base: cfg.mikanBase || 'https://mikanime.tv',
       viaProxy: false,
-      reason: err?.message || 'probe failed',
+      reason: zhError(err),
     }));
 
     const prev = env;

@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.4.0-beta.4
+
+### 修复
+
+- **自定义镜像不带协议 → 整个 DSH 宿主崩溃**：在「动漫花园」状态气泡里填 `dongmanhuayuan.myheartsite.com/`（少了 `https://`）后，源可用性探针请求走到 `requestViaProxy` 的 `new URL(...)` 抛 `TypeError: Invalid URL`。该函数用了 `new Promise(async (resolve, reject) => …)` 反模式：executor 里同步抛错只会 reject 那个被丢弃的 async 函数 Promise → **未处理的 rejection**，调用方的 `try/catch` 接不到，DSH host 进程直接退出（`dsh: fatal load failure`，DSH 随即重启）
+  - `requestViaProxy` 改成 `async function`，错误正常 reject，由探针的 `try/catch` 接住（顺带修好它原本被 `finish(null,null)` 提前 resolve、实际不生效的 redirect 处理）
+  - 用户填的镜像地址统一规范化：缺协议自动补 `https://`，去掉首尾空白与末尾斜杠（`normalizeBaseUrl`；`loadConfig`/`saveConfig` 与 `baseOf` 都做）。已存的 `dmhyBase` 已修正为 `https://dongmanhuayuan.myheartsite.com`
+  - 新增回归测试 `test/net-proxy.test.mjs`（非法 URL 走代理路径必须立刻 reject）
+
 ## 0.4.0-beta.3
 
 ### 变更

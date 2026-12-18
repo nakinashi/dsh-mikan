@@ -1,0 +1,67 @@
+{
+  "name": "dsh-mikan",
+  "version": "0.4.0-beta.4",
+  "description": "Anime tracker for DeepSeek Harness: browse Mikan seasons, follow subgroups, search multiple sources (Mikan, nyaa, Anime Garden, Bangumi Moe, dmhy, ACG.RIP, AniBT), queue releases for confirmation, then organise a local media library.",
+  "type": "module",
+  "license": "MIT",
+  "author": "琉璃羽Ryuribana",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nakinashi/dsh-mikan.git"
+  },
+  "homepage": "https://github.com/nakinashi/dsh-mikan#readme",
+  "bugs": {
+    "url": "https://github.com/nakinashi/dsh-mikan/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "mikan",
+    "nyaa",
+    "anime",
+    "bangumi",
+    "media-library",
+    "bitcomet",
+    "qbittorrent",
+    "rss"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "scripts": {
+    "test": "node test/pure.test.mjs"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "core",
+    "tools",
+    "routes",
+    "assets",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}

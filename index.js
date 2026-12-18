@@ -352,22 +352,13 @@ export async function apply(ctx) {
       await store.setPeakEpisode(key, peak).catch(() => {});
     }
     // 「我知道了」(/ack) 可能在本次探测期间推进了水位并清空了列表。
-    // 写入前重新确认每条更新是否仍然领先于当前水位，否则刚清掉的
-    // 横幅会被这份基于旧水位的检查结果覆盖回列表。
+    // commitCheck 在同一把锁里重新读水位、过滤，再写 lastUpdates —— 已读的
+    // 不会因为这份基于旧水位的探测结果被写回去，也不会把并发的 ack 结果盖掉。
+    const now = new Date().toISOString();
     let stillFresh = updates;
     try {
-      const latest = await store.listSubscriptions();
-      const byTitle = new Map(latest.map((s) => [s.title, s]));
-      stillFresh = updates.filter((u) => {
-        const sub = byTitle.get(u.title);
-        const group = sub?.subgroups?.find((g) => g.name === u.subgroupName);
-        if (!group) return true; // 订阅已被删除，保留这条记录供用户看到
-        return Number(group.lastSeen || 0) < Number(u.peak || 0);
-      });
-    } catch { /* 读失败时退回原列表 */ }
-    const now = new Date().toISOString();
-    await store.setLastCheck(now);
-    await store.setLastUpdates(stillFresh);
+      stillFresh = await store.commitCheck(updates, now);
+    } catch { /* 写盘失败时退回原列表，至少把本次结果返回给调用方 */ }
     return { subscriptions: subs.length, updates: stillFresh };
   }
 

@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.4.0-beta.5
+
+### 修复
+
+- **更新提醒确认（/ack）与更新检查的并发竞争**
+  - `lib/store.js` 的所有「读-改-写」操作现在经过一个 promise 队列串行化（`serialize`）：`state.json` 是整份读、整份写的，以前并发写（ack 推进水位 / checkAll 写 lastUpdates / markSeen / 点单操作等）可能拿着旧快照互相覆盖，丢掉刚写入的水位或列表
+  - `/ack` 改为一次原子的 `store.ackUpdates()`：锁内读 lastUpdates → 推进对应字幕组水位 → 清空列表 → 写一次盘。不再逐组 `advanceGroup` 后再 `setLastUpdates([])`，中间没有给 checkAll 留空档
+  - `checkAll` 的收尾改为原子的 `store.commitCheck(updates, at)`：锁内按「此刻的」水位重新过滤（用该条更新 episodes 的最大集号判定），并同时写 lastCheckAt / lastUpdates，一次写盘。并发的 ack 不会被旧探测结果盖回来；ack 之后新到的集数仍然保留
+  - 新增 `test/store-concurrency.test.mjs`（5 个用例）：并发写不丢、ack 幂等、ack 与 commitCheck 并发（两种落锁顺序）、过滤已读、保留新集
+
 ## 0.4.0-beta.4
 
 ### 修复

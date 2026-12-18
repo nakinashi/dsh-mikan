@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.4.0-beta.3
+
+### 变更
+
+- 包元数据补齐：`repository` / `homepage` / `bugs` 指向 GitHub 仓库 [nakinashi/dsh-mikan](https://github.com/nakinashi/dsh-mikan)，npm 页面上会出现仓库链接
+- README 补全（功能、工具、配置、数据源、更新日志入口）；仓库里另放了完整 CHANGELOG
+
 ## 0.4.0-beta.2
 
 ### 新增

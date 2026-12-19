@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.4.1-beta.1
+
+### 变更
+
+- 为桌面端铺路：抽出共享服务层 `core/service.js`，插件壳只留 DSH 粘合，桌面端可以直接复用同一套服务
+- 数据目录可配置（`createService({ dataDir })`），不传时仍沿用 `$DSH_HOME/storages/dsh-mikan`
+
 ## 0.4.0
 
 ### 新增

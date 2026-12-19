@@ -70,12 +70,10 @@ dsh plugin --profile web add dsh-mikan
 | 工具 | 用途 |
 |---|---|
 | `mikan_browse` | 三级浏览：季度 → 番剧 → 字幕组作品 |
-| `mikan_search` | 蜜柑关键词检索 |
-| `nyaa_search` | nyaa 检索（中/日/英均可，自动转罗马音；可带 hash） |
 | `mikan_resolve_names` | 中 / 日 / 英 / 别名互查 |
 | `mikan_mkv` | 压制器：软字幕嵌入、封面（mkv 附件 / mp4 ffmpeg）、中文字幕设默认 |
 | `mikan_bili` | B站缓存：m4s 音视频对合回 MP4（scan / convert） |
-| `source_search` | 统一搜索源（0.4.0）：`action=list` 列源，`action=search` 按源搜索；目前注册 mikan / nyaa / animesgarden / bangumimoe / dmhy / acgrip / anibt，日常搜索走这个 |
+| `source_search` | 统一搜索源：`action=list` 列源，`action=search` 按源搜索；目前注册 mikan / nyaa / animesgarden / bangumimoe / dmhy / acgrip / anibt，日常搜索走这个 |
 | `mikan_ops` | 运维：`config` / `catalog` / `names` / `deploy` / `organize` / `align` |
 | `mikan_order` | 加入会话点单 |
 | `mikan_download` | 按 hash 直接下载 |
@@ -163,7 +161,7 @@ BitComet 的用户名密码会从 `%APPDATA%\BitComet\BitComet.xml` 自动读取
 
 ## 更新日志
 
-见 [CHANGELOG.md](CHANGELOG.md)（含历史版本与 0.4.0-beta 的记录）。
+见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 MIT

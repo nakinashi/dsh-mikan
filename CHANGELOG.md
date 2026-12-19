@@ -1,87 +1,24 @@
 # 更新日志
 
-## 0.4.0-beta.6
+## 0.4.0
+
+### 新增
+
+- 统一多源搜索：蜜柑 / nyaa / Anime Garden / Bangumi Moe / 动漫花园 / ACG.RIP / AniBT 七个源统一结果结构，`source_search` 工具和「资源搜索」面板都能用
+- 新增 Anime Garden、Bangumi Moe、动漫花园、ACG.RIP、AniBT 五个搜索源；源状态气泡可点开填自定义镜像并检测
+- 支持按字幕组搜索（`fansub`）
+- 报错中文化：网络、搜索源、下载器等报错统一显示为中文
 
 ### 变更
 
-- 报错中文化：网络错误、必填参数提示、下载器报错（含 BitComet 的「任务已存在」）统一翻译成中文
+- 搜索工具收拢为 `source_search`：`nyaa_search` 下线，`mikan_search` 不再默认提供给模型
 - 资源搜索面板去掉「该源需要代理」提示
 
-## 0.4.0-beta.5
-
 ### 修复
 
-- **更新提醒确认（/ack）与更新检查的并发竞争**
-  - `lib/store.js` 的所有「读-改-写」操作现在经过一个 promise 队列串行化（`serialize`）：`state.json` 是整份读、整份写的，以前并发写（ack 推进水位 / checkAll 写 lastUpdates / markSeen / 点单操作等）可能拿着旧快照互相覆盖，丢掉刚写入的水位或列表
-  - `/ack` 改为一次原子的 `store.ackUpdates()`：锁内读 lastUpdates → 推进对应字幕组水位 → 清空列表 → 写一次盘。不再逐组 `advanceGroup` 后再 `setLastUpdates([])`，中间没有给 checkAll 留空档
-  - `checkAll` 的收尾改为原子的 `store.commitCheck(updates, at)`：锁内按「此刻的」水位重新过滤（用该条更新 episodes 的最大集号判定），并同时写 lastCheckAt / lastUpdates，一次写盘。并发的 ack 不会被旧探测结果盖回来；ack 之后新到的集数仍然保留
-  - 新增 `test/store-concurrency.test.mjs`（5 个用例）：并发写不丢、ack 幂等、ack 与 commitCheck 并发（两种落锁顺序）、过滤已读、保留新集
-
-## 0.4.0-beta.4
-
-### 修复
-
-- **自定义镜像不带协议 → 整个 DSH 宿主崩溃**：在「动漫花园」状态气泡里填 `dongmanhuayuan.myheartsite.com/`（少了 `https://`）后，源可用性探针请求走到 `requestViaProxy` 的 `new URL(...)` 抛 `TypeError: Invalid URL`。该函数用了 `new Promise(async (resolve, reject) => …)` 反模式：executor 里同步抛错只会 reject 那个被丢弃的 async 函数 Promise → **未处理的 rejection**，调用方的 `try/catch` 接不到，DSH host 进程直接退出（`dsh: fatal load failure`，DSH 随即重启）
-  - `requestViaProxy` 改成 `async function`，错误正常 reject，由探针的 `try/catch` 接住（顺带修好它原本被 `finish(null,null)` 提前 resolve、实际不生效的 redirect 处理）
-  - 用户填的镜像地址统一规范化：缺协议自动补 `https://`，去掉首尾空白与末尾斜杠（`normalizeBaseUrl`；`loadConfig`/`saveConfig` 与 `baseOf` 都做）。已存的 `dmhyBase` 已修正为 `https://dongmanhuayuan.myheartsite.com`
-  - 新增回归测试 `test/net-proxy.test.mjs`（非法 URL 走代理路径必须立刻 reject）
-
-## 0.4.0-beta.3
-
-### 变更
-
-- 包元数据补齐：`repository` / `homepage` / `bugs` 指向 GitHub 仓库 [nakinashi/dsh-mikan](https://github.com/nakinashi/dsh-mikan)，npm 页面上会出现仓库链接
-- README 补全（功能、工具、配置、数据源、更新日志入口）；仓库里另放了完整 CHANGELOG
-
-## 0.4.0-beta.2
-
-### 新增
-
-- **新源状态气泡可点击**：点 Anime Garden / Bangumi Moe / 动漫花园 / ACG.RIP / AniBT 的气泡打开镜像设置弹窗（和 Mikan / Nyaa 一样），可填自定义镜像、保存并检测、重新检测
-  - 配置字段 `<id>Base`：`animesgardenBase` / `bangumimoeBase` / `dmhyBase` / `acgripBase` / `anibtBase`；留空用默认地址
-  - 源适配器、`probe()`、`/acgrip-hash` 都按自定义 base 走
-  - `source-list` 里给出各源 `defaultBase`，弹窗里当提示
-  - 源下拉菜单不再显示（需代理）后缀（源面板下方仍提示「该源需要代理」）
-  - **源菜单按可用状态隐藏**：只显示探测为可用的源（mikan 看 `/state` 的 `mikanOk`、nyaa 看 `nyaa`、新源看 `/source-status` 的 `ok`），**不按代理/直连状态批量隐藏**；状态未知的新源先不显示；选中的源不可用（被隐藏）时自动落到第一个可用源；全不可用时显示「没有可用源」
-- **5 个新搜索源**，都接入统一搜索与「资源搜索」面板：
-  - **Anime Garden**（animesgarden）：聚合 dmhy + bangumi.moe 的 JSON API，直连；支持 类型 / 发布者 / 字幕组 / 子源 / 预设 筛选；只做番剧相关内容（默认排除 音乐 / 日剧 / 游戏 / 特摄）
-  - **Bangumi Moe**（bangumimoe）：JSON 搜索（需代理）；带 infoHash / 做种数 / 分类
-  - **动漫花园 dmhy**：HTML 列表（需代理）；解析标题 / 磁力 / 大小 / 发布者 / 分类
-  - **ACG.RIP**：HTML 列表（需代理）；搜索页没有 hash，点单时按需下载 .torrent 算 infohash
-  - **AniBT**（anibt）：Torznab 接口，直连；带 infohash / 大小 / 分类
-- `source_search` / `/source-list` 现在列出 7 个源（mikan、nyaa + 上面 5 个）
-- 面板筛选项改为按源声明的 `filterOptions` 动态渲染（下拉 / 输入框），`filters` 增加 `fansub`（字幕组）
-- **搜索源状态气泡**：状态条新增 5 个新源的可用性指示（Anime Garden / Bangumi Moe / 动漫花园 / ACG.RIP / AniBT）
-  - 每个源提供轻量 `probe()`（GET 一个轻量地址，2xx 算可用），悬浮显示失败原因
-  - 新路由 `GET /source-status` 并发探测，结果缓存 60 秒，`?refresh=1` 强制刷新
-  - 客户端后台取，不拖慢原有加载
-- **按字幕组搜索**（`fansub` 筛选，所有源都能用）：
-  - Anime Garden 走 API 的 `fansub` 参数（完整名），搜不到时回落本地包含匹配
-  - mikan 的「发布者」就是字幕组（标签显示为「字幕组」，行为不变）
-  - nyaa / dmhy / acg.rip / AniBT / Bangumi Moe 没有结构化字段 → 本地按标题或发布者包含匹配
-  - 面板里 fansub / publisher 是输入框，nyaa 给常用组做 datalist 建议
-- 新的 `/acgrip-hash` 路由：下载 .torrent 后从 bencode `info` 字典算 SHA-1
-
-### 修复
-
-- **状态气泡刷新不同步**：新源可用性改为随 `/state` 一起返回（`sourceStatus` 字段，与环境探测并发，探针超时由 12s 降到 6s），前端不再单独拉 `/source-status`。所有气泡随同一次 state 更新一起出现，不会先不见了过几秒再刷出来；`/state?refresh=1` 也会强制重探。`/source-status` 保留给保存镜像后强制刷新用
-- **直连模式下新源仍强制走代理**：5 个新源的 `makeRequest` 之前无视 `env.mode`、一直用 `cfg.proxy`（代理关掉后即使配置里留着地址也会去连，全部 ECONNREFUSED）；现在只在 `mode === 'proxy'` 时走代理。直连可用的源：Anime Garden、AniBT
-- **点检索黑屏**：结果里的体积 ≥ 100（GB 等）时 `fmtBytes` 在 `Math.round` 后直接 `.replace`，渲染抛错把整页带崩；已修并加回归测试
-- **代理路径只支持 GET**：`lib/net.js` 的 `requestViaProxy` 把 method/body/headers 写死了，导致 Bangumi Moe 的 POST 搜索拿不到 body（返回 0 条）
-- `fetchText` 的响应增加原始 `buffer`，供 .torrent 二进制解析使用
-
-## 0.4.0-beta.1
-
-### 新增
-
-- **搜索源接口契约**（`core/source.js`）：把「一个搜索源」统一成 Source 对象，新源只需要写一个 adapter
-  - 统一结果结构：`source / provider / id / title / hash / magnet / torrentUrl / size / date / publisher / type / url / seeders / leechers`
-  - 大小统一成字节（`"1.2 GiB"` → 1299227607），hash 统一成 40 位 hex（base32 / magnet 都能转），日期统一成 ISO
-  - 能力声明 `capabilities`（search / browse / subscribe）与筛选项声明 `filters`（type / subtitle / publisher / category / provider / preset），界面按源显示对应控件
-  - `createSourceRegistry`：按 id 调度、错误兜底、返回源清单
-  - **mikan** 与 **nyaa** 都写成 adapter（`core/sources.js`）并注册；日常搜索走统一入口 `source_search`（默认 mikan）
-  - mikan 自己的 `mikan_search` 保留（带系列聚合元数据），只在需要时调用；它的浏览 / 订阅 / 更新检查仍是独立实现
-  - 新对话工具 `source_search`（`action=list` 返回源清单，`action=search` 搜单个源）；旧的 `mikan_search` / `nyaa_search` 保留
+- 「我知道了」确认更新提醒与后台检查同时发生时，已读提醒会再次出现
+- 填写的镜像地址缺少协议头时会导致 DSH 重启
+- 检索结果体积过大时点单页渲染出错
 
 ## 0.3.6
 

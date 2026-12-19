@@ -11,10 +11,9 @@ import { zhError } from '../lib/zh.js';
 import { loadCatalog, indexedSeasons } from '../lib/catalog.js';
 import { scanLibrary } from '../lib/library.js';
 import { magnetFromHash, hashFromLink } from '../lib/mikan.js';
-import { loadBgmIndex, resolveJapanese, lookupTitle, editDistance } from '../lib/bgmdata.js';
+import { loadBgmIndex, lookupTitle, editDistance } from '../lib/bgmdata.js';
 import { normTitle, mapLimit } from '../core/util.js';
 import { matchSubscriptions } from '../core/align.js';
-import { nyaaGroupOf, nyaaEpisodeOf } from '../core/title.js';
 
 const OBJ = { type: 'object' };
 /**
@@ -47,7 +46,6 @@ export function registerTools(ctx, deps) {
     saveBgmIndex,
     fetchText,
     resolveNames,
-    createNyaaClient,
     checkAll,
     version,
     downloaderClient,
@@ -436,74 +434,10 @@ export function registerTools(ctx, deps) {
 
 
 
-  ctx.tools.register(defineTool({
-    name: 'nyaa_search',
-    description: 'Search nyaa.si by keyword. Chinese, Japanese and English titles are all accepted: the offline title index maps them to the romanised form nyaa predominantly indexes (falling back to the Japanese original). Returns title, size, seeders, category and a torrent link; pass withHash to also fetch the info hash needed by the downloader.',
-    parameters: {
-      type: 'object',
-      properties: {
-        keyword: { type: 'string', description: 'Search term in Chinese, Japanese or English.' },
-        category: { type: 'string', enum: ['1_0', '1_1', '1_2', '1_3', '1_4'], description: 'Anime category: 1_0 all, 1_1 music video, 1_2 English-subbed, 1_3 Chinese-subbed, 1_4 raw.' },
-        limit: { type: 'number', description: 'Max results (default 20).' },
-        withHash: { type: 'boolean', description: 'Fetch the info hash for each result (one extra request per result).' },
-      },
-      required: ['keyword'],
-      additionalProperties: false,
-    },
-    output: { schema: OBJ, render: renderJson },
-    async execute(args) {
-      const e = await detectEnv();
-      const cfg = await loadConfig();
-      if (!e.nyaaOk) {
-        return { ok: false, reason: 'nyaa 不可达：需要代理，或在配置里填 nyaaBase 镜像' };
-      }
-      // nyaa titles are mostly romanised, so prefer romaji and fall back to the
-      // Japanese original or the raw keyword.
-      const index = await loadBgmIndex();
-      const { keyword: mapped } = resolveJapanese(index, args.keyword);
-      const keyword = mapped || String(args.keyword || '');
-      const client = createNyaaClient({
-        base: e.nyaaBase || cfg.nyaaBase || '',
-        proxy: e.nyaaViaProxy ? (e.proxy || '') : '',
-      });
-      const res = await client.search(keyword, {
-        category: args.category || '1_0',
-        limit: args.limit || 20,
-      });
-      if (!res.ok) return res;
-      if (args.withHash) {
-        // nyaa rate-limits detail pages; two at a time is reliable.
-        await mapLimit(res.items, 2, async (it) => {
-          if (!it.id) return;
-          const d = await client.detail(it.id);
-          if (d.ok) {
-            it.hash = d.hash;
-            it.magnet = d.magnet;
-          }
-        });
-      }
-      // Same resource shape as mikan_search so the two can be merged directly.
-      const items = res.items.map((it) => ({
-        source: 'nyaa',
-        hash: it.hash || '',
-        title: it.title,
-        publisher: nyaaGroupOf(it.title),
-        episode: nyaaEpisodeOf(it.title),
-        size: it.size,
-        seeders: it.seeders,
-        category: it.categoryLabel,
-        date: it.pubDate,
-        url: `https://nyaa.si/view/${it.id}`,
-      }));
-      return {
-        ok: true, source: 'nyaa',
-        query: String(args.keyword || ''), searchTerm: keyword, translated: keyword !== String(args.keyword || ''),
-        total: res.total, items,
-      };
-    },
-  }));
-
-  ctx.tools.register(defineTool({
+  // mikan_search：已沉默 —— 工具定义保留但不注册，模型看不到也调不到；
+  // 需要恢复时改回 ctx.tools.register(mikanSearchTool) 即可。
+  // 蜜柑搜索走 source_search（source=mikan）。
+  const mikanSearchTool = defineTool({
     name: 'mikan_search',
     description: 'Keyword search Mikan (mikan-specific). Mikan only indexes releases, so results are grouped by series and each release is marked collection / season / episode. Each series also carries a bangumiId. For ordinary searches use source_search (unified, mikan included); keep this for when you need the series grouping metadata directly.',
     parameters: {
@@ -521,7 +455,7 @@ export function registerTools(ctx, deps) {
     async execute(args) {
       return await searchReleases(args.keyword, args.limit, args.deep === true, args.full === true);
     },
-  }));
+  });
 
   ctx.tools.register(defineTool({
     name: 'mikan_check_updates',
@@ -829,7 +763,7 @@ export function registerTools(ctx, deps) {
 
   ctx.tools.register(defineTool({
     name: 'source_search',
-    description: 'Unified search over pluggable sources (mikan, nyaa, animesgarden, bangumimoe, dmhy, acgrip, anibt). action=list returns the available sources with their filters/capabilities; action=search runs one source and returns normalized results (source, provider, title, hash, magnet, size, date, publisher, type, url, seeders, leechers). This is the normal search entry point; mikan_search stays for mikan-specific series metadata. New sources are added as adapters.',
+    description: 'Unified search over pluggable sources (mikan, nyaa, animesgarden, bangumimoe, dmhy, acgrip, anibt). action=list returns the available sources with their filters/capabilities; action=search runs one source and returns normalized results (source, provider, title, hash, magnet, size, date, publisher, type, url, seeders, leechers). This is the normal search entry point. New sources are added as adapters.',
     parameters: {
       type: 'object',
       properties: {

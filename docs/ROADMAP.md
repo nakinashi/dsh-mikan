@@ -1,6 +1,7 @@
 # 功能目标（待排期）
 
 > 想法记录，未开工。目标版本待定（候选 0.5.0）。
+> 0.4.1-beta.1 已抽出共享服务层（`core/service.js`），为桌面端 / 多宿主铺路。
 
 ## 群聊查番（QQ）
 
@@ -55,3 +56,32 @@
 - QQ 桥接具体选哪个（SnowLuma / OneBot 11 的插件与会话模型）、群里的大肥鱼用哪个 preset、能否拿到 dsh-mikan 的工具。
 - QQ 群对 magnet 文本怎么处理（折叠 / 当成链接 / 吞消息），需要实测。
 - 是让大肥鱼自己调 `source_search` 再自己组织文字，还是加一个专用工具（如 `mikan_group_search`）返回已经排好、限好长度的文本？倾向后者：输出稳定、省 token、方便限长。
+
+## 多宿主 / 换壳（WorkBuddy 等）
+
+**一句话**：`core/service.js` 之后，dsh-mikan 不只是一款 DSH 插件——同一套服务可以套不同的壳，挂到别的宿主上（独立桌面端、WorkBuddy 等其他 Agent 平台、CLI）。
+
+### 思路
+
+`core/` + `lib/` 是纯 Node、零 npm 依赖、不认识 DSH；`core/service.js` 的 `createService({ dataDir, logger, version })` 把搜索、订阅检查、下载器、压制器（mkv/ffmpeg）、B站缓存转换等现成函数全部装好返回。换宿主只需要写一个新的薄壳：
+
+- 把 `service.*` 映射成宿主自己的工具 / 接口 / 页面
+- 工具定义与参数 schema 是纯 JSON（`lib/tooldef.js`），按宿主格式重新映射
+- 数据目录通过 `createService({ dataDir })` 传入
+- UI 跟着宿主走（`client.js` 是 DSH 专属，不搬）
+
+### 候选宿主
+
+- 独立桌面端（Electron 壳，不带 AI）
+- WorkBuddy 等其他 Agent 平台（乐）
+- CLI / Web
+
+### 原则
+
+不复制逻辑：`core/` + `lib/` 只有一份，壳可以有很多个。
+
+## 0.4.1 版本节奏
+
+- **0.4.1-beta.x**：插件和桌面端同步开发，期间只发 beta（npm `beta` 标签）；插件 `latest` 保持 0.4.0
+- 等桌面端做好，**0.4.1 插件 latest 和桌面端一起端上来**
+- 桌面端期间也随 beta 迭代（壳骨架 → 压制器 → 内置工具 → 打包）

@@ -71,6 +71,8 @@ export async function apply(ctx) {
   const dispose = ctx.webServer.register({
     kind: 'prefix',
     path: '/dsh-mikan',
+    // 接入 DSH 路由准入：必须带有效会话（DSH 0.2.3+ 的 auth 字段）
+    auth: 'required',
     handler: httpHandler,
   });
   ctx.effect(() => () => dispose());

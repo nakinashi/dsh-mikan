@@ -17,6 +17,7 @@ test('zhError：下载器报错与中文原样保留', () => {
   assert.match(zhError('Add task failed!'), /任务可能已存在/);
   assert.match(zhError('Add task succeed!'), /已添加到下载器/);
   assert.match(zhError('Fails.'), /添加任务失败/);
+  assert.match(zhError('BitComet Remote Access Home > Tasks > Add Magnet Link Download Task already exists! [ view existing task ]'), /任务已存在/);
   assert.equal(zhError('已经是中文的报错'), '已经是中文的报错');
   assert.equal(zhError(''), '未知错误');
 });

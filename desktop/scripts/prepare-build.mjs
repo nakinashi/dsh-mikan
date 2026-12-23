@@ -88,7 +88,8 @@ const appPkg = {
       // 这里让本地产物名与之一致，上传 Release 时不用改名。
       artifactName: 'dsh-mikan-desktop-setup-${version}.${ext}',
     },
-    artifactName: '追番助手-${version}-portable.${ext}',
+    // GitHub Release 会剔除非 ASCII 字符，产物名保持 ASCII，和 Release 资产一致
+    artifactName: 'dsh-mikan-desktop-${version}-portable.${ext}',
   },
 };
 fs.writeFileSync(path.join(STAGE, 'package.json'), JSON.stringify(appPkg, null, 2), 'utf8');

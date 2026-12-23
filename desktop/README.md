@@ -42,7 +42,7 @@ npm run dist
 `npm run dist` 先运行 `scripts/prepare-build.mjs`，把桌面壳 + 共享核心（core/ lib/）+ 图标 + 内置工具 + 许可证复制到 `.build-stage/`，再交给 electron-builder 构建。产物在 `desktop/dist/`：
 
 - `dsh-mikan-desktop-setup-<version>.exe`：NSIS 安装包（x64，可选安装目录、桌面/开始菜单快捷方式；安装完叫「追番助手」）
-- `追番助手-<version>-portable.zip`：免安装压缩包，解压后运行 `追番助手.exe` 即可（内置 ffmpeg / mkvmerge / mkvpropedit，不需要装 Node 或其它运行库）
+- `dsh-mikan-desktop-<version>-portable.zip`：免安装压缩包，解压后运行 `追番助手.exe` 即可（内置 ffmpeg / mkvmerge / mkvpropedit，不需要装 Node 或其它运行库）
 - `win-unpacked/`：未压缩的免安装目录（调试用；可执行文件 `追番助手.exe`）
 
 ## 以后

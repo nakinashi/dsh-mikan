@@ -1,4 +1,8 @@
 node_modules/
+desktop/node_modules/
+desktop/dist/
+desktop/.build-stage/
+desktop/resources/bin/*.exe
 *.tgz
 .npm-cache/
 Thumbs.db

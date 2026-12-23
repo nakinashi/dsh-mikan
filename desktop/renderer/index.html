@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>追番助手</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-icon" src="../../assets/icon-180.png" alt="" />
+        <div>
+          <h1>追番<span class="accent">助手</span></h1>
+          <p class="sub">dsh-mikan</p>
+        </div>
+      </div>
+
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-tab="follow" type="button">追番</button>
+        <button class="tab" data-tab="search" type="button">搜索</button>
+        <button class="tab" data-tab="order" type="button">点单</button>
+        <button class="tab" data-tab="library" type="button">媒体库</button>
+        <button class="tab" data-tab="mux" type="button">字幕压制</button>
+        <button class="tab" data-tab="cover" type="button">封面压制</button>
+        <button class="tab" data-tab="bili" type="button">B 站缓存</button>
+        <button class="tab" data-tab="settings" type="button">设置</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <span class="ver" id="ver"></span>
+        <button id="manualBtn" class="linkbtn" type="button">用户手册</button>
+        <button id="refreshToolsBtn" class="linkbtn" type="button">重新检测工具</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h2 class="page-title" id="pageTitle">追番</h2>
+        <div class="tools" id="tools">
+          <span class="chip" id="stMode" style="display:none">连接模式：…</span>
+          <span class="chip" id="stDownloader" style="display:none">下载器：…</span>
+          <span class="chip" id="chipMkv">MKVToolNix …</span>
+          <span class="chip" id="chipFfmpeg">ffmpeg …</span>
+        </div>
+      </header>
+
+    <section id="netStatus" class="card statuscard hidden">
+      <div class="row">
+        <div class="statusline" id="stSources" style="margin-top:0;flex:1 1 auto"></div>
+        <button id="stRefreshBtn" class="btn small" type="button">刷新状态</button>
+      </div>
+    </section>
+
+    <!-- ============ 追番 ============ -->
+    <div id="tab-follow" class="tabpane">
+      <section class="card">
+        <div class="row">
+          <h2 class="h2">追番周表</h2>
+          <span id="autoCheckInfo" class="pair-meta"></span>
+          <span class="spacer"></span>
+          <button id="openSeasonBtn" class="btn primary" type="button">当季浏览</button>
+          <button id="openSeasonPickerBtn" class="btn" type="button">往季浏览</button>
+          <button id="subRefreshBtn" class="btn ghost" type="button">刷新</button>
+          <button id="updCheckBtn" class="btn primary" type="button">检查更新</button>
+        </div>
+        <div id="subMsg" class="msg msg-line"></div>
+        <div id="updateBanner" class="update-banner" title="暂无订阅更新"></div>
+        <div id="subWeek" class="week-grid"></div>
+        <div id="silentWrap" class="hidden">
+          <div class="sub-title" id="silentTitle" style="margin-top:14px"></div>
+          <div id="silentList" class="results"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============ 搜索 ============ -->
+    <div id="tab-search" class="tabpane hidden">
+      <section class="card">
+        <div class="row">
+          <label class="lbl" for="searchSource">源</label>
+          <select id="searchSource" class="input"></select>
+          <input id="searchKeyword" class="input grow" placeholder="关键词，如 摇曳露营" spellcheck="false" />
+          <input id="searchLimit" class="input" type="number" min="1" max="100" value="20" style="width:72px" title="条数上限" />
+          <span class="spacer"></span>
+          <button id="searchBtn" class="btn primary" type="button">搜索</button>
+        </div>
+        <div id="searchFilters" class="row filters"></div>
+        <div class="row">
+          <span id="searchMsg" class="msg"></span>
+          <span class="spacer"></span>
+          <label class="lbl" id="searchWithHashWrap" style="display:none"><input type="checkbox" id="searchWithHash"> nyaa 取 hash（逐条详情，较慢）</label>
+        </div>
+        <p class="hint" id="searchHint"></p>
+      </section>
+    </div>
+
+    <!-- ============ 点单 ============ -->
+    <div id="tab-order" class="tabpane hidden">
+      <section class="card">
+        <div class="row">
+          <h2 class="h2">点单</h2>
+          <span id="orderMsg" class="msg"></span>
+          <span class="spacer"></span>
+          <button id="orderRefreshBtn" class="btn ghost" type="button">刷新</button>
+          <button id="orderConfirmBtn" class="btn primary" type="button">确认下载</button>
+          <button id="orderClearBtn" class="btn ghost" type="button">清空</button>
+        </div>
+        <p class="hint">搜索里点「加入点单」的资源会到这里；点「确认下载」才会真正交给下载器（设置里选 BitComet / qBittorrent）。</p>
+        <div id="orderList" class="results"></div>
+        <div id="orderLog" class="results log"></div>
+      </section>
+    </div>
+
+    <!-- ============ 媒体库 ============ -->
+    <div id="tab-library" class="tabpane hidden">
+      <section class="card">
+        <h2 class="h2 card-title">媒体库目录</h2>
+        <div class="field-row">
+          <label class="lbl" for="libPath">添加目录</label>
+          <input id="libPath" class="input grow" placeholder="例如 D:\Anime 或 E:\番剧" spellcheck="false" />
+          <button id="libPickBtn" class="btn ghost" type="button">选择目录…</button>
+          <button id="libAddBtn" class="btn primary" type="button">添加到媒体库</button>
+        </div>
+        <div class="field-row">
+          <label class="lbl" for="libSelect">已保存的媒体库</label>
+          <select id="libSelect" class="input grow"></select>
+          <button id="libRemoveBtn" class="btn ghost" type="button">移除所选</button>
+        </div>
+        <div class="action-bar">
+          <button id="libDeployBtn" class="btn primary big" type="button">部署所选媒体库</button>
+          <button id="libOrgDryBtn" class="btn big" type="button">整理（演练）</button>
+          <button id="libOrgApplyBtn" class="btn big" type="button">整理（真正移动）</button>
+        </div>
+        <div id="libMsg" class="msg msg-line"></div>
+        <p class="hint">可保存多个媒体库目录（不同硬盘 / 分类）；「部署」「整理」作用于上面选中的那个库（还没有保存任何库时用「添加目录」里的路径）。下面对齐会扫描所有已保存的媒体库。</p>
+        <pre id="libLog" class="prelog hidden"></pre>
+      </section>
+
+      <section class="card">
+        <h2 class="h2 card-title">索引维护与对齐</h2>
+        <div class="subblock">
+          <div class="sub-title">季表索引（catalog）</div>
+          <div class="action-bar">
+            <button id="catalogStatusBtn" class="btn" type="button">查看状态</button>
+            <button id="catalogBuildBtn" class="btn primary" type="button">重建季表索引</button>
+            <span id="catalogMsg" class="msg inline-msg"></span>
+          </div>
+        </div>
+        <div class="subblock">
+          <div class="sub-title">名称库（names）</div>
+          <div class="action-bar">
+            <button id="namesStatusBtn" class="btn" type="button">查看状态</button>
+            <button id="namesRebuildBtn" class="btn primary" type="button">重建名称库</button>
+            <span id="namesMsg" class="msg inline-msg"></span>
+          </div>
+        </div>
+        <div class="subblock">
+          <div class="sub-title">与订阅对齐（align）</div>
+          <div class="field-row">
+            <label class="lbl" for="alignRoot">额外扫描目录</label>
+            <input id="alignRoot" class="input grow" placeholder="可留空；多个目录用英文逗号分隔（所有已保存的媒体库会一起扫描）" spellcheck="false" />
+            <label class="lbl" for="alignDepth">扫描深度</label>
+            <input id="alignDepth" class="input" type="number" min="1" max="12" value="6" style="width:72px" title="扫描深度" />
+            <button id="alignBtn" class="btn primary" type="button">与订阅对齐</button>
+          </div>
+          <div id="alignMsg" class="msg msg-line"></div>
+          <p class="hint">对齐会扫描<b>所有已保存的媒体库</b> + 上面额外填的目录（都没填时退回中转站 / 下载目录）；只扫描比对、不改动文件（结果写到诊断快照）。</p>
+        </div>
+        <div id="alignSummary" class="results"></div>
+        <pre id="opsLog" class="prelog hidden"></pre>
+      </section>
+    </div>
+
+    <!-- ============ 字幕压制 ============ -->
+    <div id="tab-mux" class="tabpane hidden">
+      <section class="card">
+        <div class="row">
+          <label class="lbl" for="stagingPath">下载中转站目录</label>
+          <input id="stagingPath" class="input grow" placeholder="例如 D:\Anime\下载中转站" spellcheck="false" />
+          <button id="pickBtn" class="btn ghost" type="button">选择…</button>
+          <button id="saveBtn" class="btn primary" type="button">保存</button>
+        </div>
+        <p class="hint">压制结果输出到 <code>&lt;中转站&gt;\压制后\&lt;番名&gt;\</code>，不覆盖原文件。需要 MKVToolNix（mkvmerge + mkvpropedit）。</p>
+        <div id="settingsMsg" class="msg"></div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <button id="scanBtn" class="btn primary big" type="button">扫描中转站</button>
+          <span id="scanMsg" class="msg"></span>
+          <span class="spacer"></span>
+          <button id="processBtn" class="btn accent big" type="button" disabled>开始压制 <span id="pickCount"></span></button>
+        </div>
+        <div id="summary" class="summary hidden"></div>
+        <div id="results" class="results"></div>
+        <details id="manualPanel" class="manual hidden">
+          <summary>手动配对（自动匹配失败时用）</summary>
+          <div class="manual-body">
+            <div class="manual-row">
+              <label class="lbl" for="manualVideo">视频</label>
+              <select id="manualVideo" class="input grow"></select>
+            </div>
+            <div class="manual-row">
+              <span class="lbl">字幕（可多选）</span>
+              <div id="manualSubs" class="manual-subs"></div>
+            </div>
+            <div class="row">
+              <button id="manualAddBtn" class="btn primary" type="button">加入压制列表</button>
+              <span id="manualMsg" class="msg"></span>
+            </div>
+          </div>
+        </details>
+        <div id="processLog" class="results log"></div>
+      </section>
+    </div>
+
+    <!-- ============ 封面压制 ============ -->
+    <div id="tab-cover" class="tabpane hidden">
+      <section class="card">
+        <h2 class="h2 card-title">封面压制</h2>
+        <div class="field-row">
+          <label class="lbl" for="coverPath">封面图片</label>
+          <input id="coverPath" class="input grow" placeholder="选择一张图片（jpg / png / webp / bmp）" spellcheck="false" />
+          <button id="coverPickBtn" class="btn ghost" type="button">选择图片…</button>
+        </div>
+        <p class="hint">MKV：原地改附件（mkvpropedit，很快）。MP4 / M4V：用 ffmpeg 重新封装（只 copy 不重编码），原文件会被原子替换。只列出中转站里的视频。</p>
+        <div class="action-bar">
+          <button id="coverScanBtn" class="btn primary big" type="button">扫描视频</button>
+          <button id="coverProcessBtn" class="btn accent big" type="button" disabled>开始换封面 <span id="coverCount"></span></button>
+        </div>
+        <div id="coverMsg" class="msg msg-line"></div>
+        <div id="coverSummary" class="summary hidden"></div>
+        <div id="coverList" class="results"></div>
+        <div id="coverLog" class="results log"></div>
+      </section>
+    </div>
+
+    <!-- ============ B 站缓存 ============ -->
+    <div id="tab-bili" class="tabpane hidden">
+      <section class="card">
+        <h2 class="h2 card-title">B 站缓存转换</h2>
+        <div class="field-row">
+          <label class="lbl" for="biliPath">B 站缓存目录</label>
+          <input id="biliPath" class="input grow" placeholder="B 站客户端缓存目录（含 m4s 分片的那个目录）" spellcheck="false" />
+          <button id="biliPickBtn" class="btn ghost" type="button">选择目录…</button>
+          <button id="biliSaveBtn" class="btn primary" type="button">保存</button>
+        </div>
+        <p class="hint">B 站客户端把视频和音频存成成对的 m4s。扫描出配对后合回标准 MP4（只 copy 不重编码）；输出到 <code>&lt;中转站&gt;\压制后\</code>（没配中转站时输出到缓存目录下的 <code>转换后\</code>）。</p>
+        <div class="action-bar">
+          <button id="biliScanBtn" class="btn primary big" type="button">扫描 B 站缓存</button>
+          <button id="biliProcessBtn" class="btn accent big" type="button" disabled>开始转换 <span id="biliCount"></span></button>
+        </div>
+        <div id="biliMsg" class="msg msg-line"></div>
+        <div id="biliSummary" class="summary hidden"></div>
+        <div id="biliList" class="results"></div>
+        <div id="biliLog" class="results log"></div>
+      </section>
+    </div>
+
+    <!-- ============ 设置 ============ -->
+    <div id="tab-settings" class="tabpane hidden">
+      <section class="card">
+        <h2 class="h2">应用更新（追番助手 <span id="appVer"></span>）</h2>
+        <div class="row">
+          <button id="appUpdateBtn" class="btn primary" type="button">检查应用更新</button>
+          <button id="appUpdateInstallBtn" class="btn accent hidden" type="button">重启并安装更新</button>
+          <span id="appUpdateMsg" class="pair-meta"></span>
+        </div>
+        <p class="hint">安装版会在后台自动检查并下载新版本（启动 20 秒后一次，之后每 6 小时一次），退出时自动安装；免装 zip 需手动换新包。发布到 GitHub Releases（带 latest.yml）之后才会检查到新版本。</p>
+      </section>
+      <section class="card">
+        <h2 class="h2">下载器</h2>
+        <div class="row">
+          <label class="lbl" for="cfgDownloader">当前下载器</label>
+          <select id="cfgDownloader" class="input">
+            <option value="bitcomet">BitComet</option>
+            <option value="qbittorrent">qBittorrent</option>
+          </select>
+          <button id="cfgDownloaderTestBtn" class="btn ghost" type="button">检测下载器</button>
+          <span id="cfgDownloaderMsg" class="msg"></span>
+        </div>
+        <div class="grid2">
+          <label class="field"><span class="lbl">下载目录（savePath）</span><input id="cfgSavePath" class="input"></label>
+          <label class="field"><span class="lbl">检查间隔（分钟）</span><input id="cfgCheckInterval" class="input" type="number" min="5"></label>
+          <label class="field"><span class="lbl">整理命名语言</span><select id="cfgNamePreference" class="input"><option value="cn">中文</option><option value="jp">日文</option><option value="en">英文</option><option value="romaji">罗马音</option></select></label>
+          <label class="field"><span class="lbl">BitComet 地址</span><input id="cfgBitcometBase" class="input"></label>
+          <label class="field"><span class="lbl">BitComet 用户</span><input id="cfgBitcometUser" class="input"></label>
+          <label class="field"><span class="lbl">BitComet 密码</span><input id="cfgBitcometPassword" class="input" type="password"></label>
+          <label class="field"><span class="lbl">qBittorrent 地址</span><input id="cfgQbittorrentBase" class="input"></label>
+          <label class="field"><span class="lbl">qBittorrent 用户</span><input id="cfgQbittorrentUser" class="input"></label>
+          <label class="field"><span class="lbl">qBittorrent 密码</span><input id="cfgQbittorrentPassword" class="input" type="password"></label>
+        </div>
+      </section>
+      <section class="card">
+        <h2 class="h2">网络 / 镜像（留空 = 自动）</h2>
+        <div class="grid2">
+          <label class="field"><span class="lbl">代理（空 = 直连）</span><input id="cfgProxy" class="input" placeholder="http://127.0.0.1:7890"></label>
+          <label class="field"><span class="lbl">蜜柑镜像</span><input id="cfgMikanBase" class="input"></label>
+          <label class="field"><span class="lbl">Bangumi API</span><input id="cfgBgmBase" class="input"></label>
+          <label class="field"><span class="lbl">nyaa 镜像</span><input id="cfgNyaaBase" class="input"></label>
+          <label class="field"><span class="lbl">Anime Garden 镜像</span><input id="cfgAnimesgardenBase" class="input"></label>
+          <label class="field"><span class="lbl">Bangumi Moe 镜像</span><input id="cfgBangumimoeBase" class="input"></label>
+          <label class="field"><span class="lbl">动漫花园镜像</span><input id="cfgDmhyBase" class="input"></label>
+          <label class="field"><span class="lbl">ACG.RIP 镜像</span><input id="cfgAcgripBase" class="input"></label>
+          <label class="field"><span class="lbl">AniBT 镜像</span><input id="cfgAnibtBase" class="input"></label>
+        </div>
+      </section>
+      <section class="card">
+        <h2 class="h2">工具路径（留空 = 自动，内置优先）</h2>
+        <div class="grid2">
+          <label class="field"><span class="lbl">mkvmerge 路径</span><input id="cfgMkvMergePath" class="input"></label>
+          <label class="field"><span class="lbl">ffmpeg 路径</span><input id="cfgFfmpegPath" class="input"></label>
+        </div>
+        <div class="action-bar">
+          <button id="cfgCheckToolsBtn" class="btn primary" type="button">检查工具更新</button>
+          <button id="cfgUpdateToolsBtn" class="btn accent" type="button" disabled>更新内置工具</button>
+          <span id="cfgToolUpdateMsg" class="msg inline-msg"></span>
+        </div>
+        <div id="cfgToolUpdateInfo" class="results"></div>
+      </section>
+      <section class="card">
+        <div class="row">
+          <button id="cfgSaveBtn" class="btn primary big" type="button">保存全部设置</button>
+          <span id="cfgMsg" class="msg inline-msg"></span>
+          <span class="pair-meta">保存本页的下载器、网络 / 镜像与工具路径设置</span>
+        </div>
+      </section>
+    </div>
+    </main>
+  </div>
+    <div id="overlay" class="overlay hidden">
+    <div class="overlay-win" role="dialog" aria-modal="true">
+      <div class="overlay-head">
+        <div class="overlay-title" id="overlayTitle"></div>
+        <div class="overlay-actions" id="overlayActions"></div>
+        <button id="overlayClose" class="btn small" type="button">关闭</button>
+      </div>
+      <div class="overlay-body">
+        <div id="overlayNotice" class="msg msg-line"></div>
+        <div id="overlayContent"></div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

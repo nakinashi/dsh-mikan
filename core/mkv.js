@@ -88,7 +88,7 @@ function existsAsFile(candidate) {
  * (sandboxed callers), an existing file is accepted as usable so the UI can
  * still report availability.
  */
-export function detectMkv(customPath = '') {
+export function detectMkv(customPath = '', bundledDir = '') {
   const candidates = [];
   const push = (p, source) => {
     if (!p) return;
@@ -97,6 +97,10 @@ export function detectMkv(customPath = '') {
   };
 
   if (customPath) push(String(customPath).trim(), 'custom');
+  // 桌面端内置工具优先（resources/bin），插件里不传 bundledDir 时跳过
+  if (bundledDir) {
+    push(path.join(String(bundledDir), process.platform === 'win32' ? 'mkvmerge.exe' : 'mkvmerge'), 'bundled');
+  }
   // PATH lookup: spawnSync resolves bare names itself.
   candidates.push({ path: 'mkvmerge', source: 'path' });
   for (const p of commonCandidates()) push(p, 'common');

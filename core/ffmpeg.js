@@ -59,10 +59,14 @@ function run(bin, args, { timeout = PROBE_TIMEOUT } = {}) {
  * 探测 ffmpeg：自定义路径 → PATH → 常见安装位置。
  * 与 detectMkv 保持同样的返回形状，前端可以复用一套状态展示。
  */
-export function detectFfmpeg(customPath = '') {
+export function detectFfmpeg(customPath = '', bundledDir = '') {
   const candidates = [];
   const custom = String(customPath || '').trim();
   if (custom) candidates.push({ path: custom, source: 'custom' });
+  // 桌面端内置工具优先（resources/bin），插件里不传 bundledDir 时跳过
+  if (bundledDir) {
+    candidates.push({ path: path.join(String(bundledDir), process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'), source: 'bundled' });
+  }
   candidates.push({ path: 'ffmpeg.exe', source: 'path' });
   for (const p of COMMON_PATHS) candidates.push({ path: p, source: 'common' });
   const winget = findWinGetFfmpeg();

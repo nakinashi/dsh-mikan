@@ -1,0 +1,1051 @@
+/**
+ * 追番助手（dsh-mikan 桌面端，Electron 壳，不带 AI）。
+ *
+ * 逻辑都在共享服务层 core/service.js —— 这里只负责窗口、IPC 和文件对话框。
+ */
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, Tray } from 'electron';
+import electronUpdater from 'electron-updater';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createService } from '../core/service.js';
+import { zhError } from '../lib/zh.js';
+import { checkToolUpdates, updateBundledTool } from './tool-updater.js';
+import { loadCatalog, indexedSeasons } from '../lib/catalog.js';
+import { matchSubscriptions } from '../core/align.js';
+import { normTitle } from '../core/util.js';
+
+const { autoUpdater } = electronUpdater;
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const SMOKE = process.argv.includes('--smoke');
+const VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '');
+  } catch {
+    return '';
+  }
+})();
+
+let service = null;
+let mainWindow = null;
+let dataDir = '';
+let tray = null;
+let isQuitting = false;
+let hideHintShown = false;
+let checkTimer = null;
+let subCheckRunning = false;
+let appUpdateBusy = false;
+let appUpdateDownloaded = false;
+const appUpdateStatus = { state: 'idle', version: '', message: '' };
+
+if (process.platform === 'win32') {
+  try { app.setAppUserModelId('com.nakinashi.dsh-mikan.desktop'); } catch { /* ignore */ }
+}
+
+// 数据目录：默认 %APPDATA%\dsh-mikan-desktop，可用 DSH_MIKAN_DESKTOP_DATA 覆盖。
+// 必须在 app ready 之前设好 userData —— 否则 Chromium 会自己去默认位置建目录。
+const BASE_DIR = process.env.DSH_MIKAN_DESKTOP_DATA || path.join(app.getPath('appData'), 'dsh-mikan-desktop');
+app.setPath('userData', BASE_DIR);
+
+// 内置工具目录：开发时用 desktop/resources/bin；打包后是 <resources>/bin。
+// 可用 DSH_MIKAN_BIN_DIR 覆盖（测试/自定义位置）。
+const BIN_DIR = process.env.DSH_MIKAN_BIN_DIR || (app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(HERE, 'resources', 'bin'));
+
+function initService() {
+  dataDir = path.join(BASE_DIR, 'data');
+  service = createService({ dataDir, version: VERSION, bundledDir: BIN_DIR });
+}
+
+/** 所有 IPC handler 统一兜底：抛错也变成 { ok:false, reason:中文 }，不让页面看到一个英文异常。 */
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return await fn(event, ...args);
+    } catch (err) {
+      return { ok: false, reason: zhError(err) };
+    }
+  });
+}
+
+function registerIpc() {
+  handle('app:info', () => ({ version: VERSION, dataDir, platform: process.platform }));
+
+  handle('config:get', async () => {
+    const cfg = await service.loadConfig();
+    return { ok: true, config: cfg };
+  });
+
+  handle('config:set', async (_event, patch) => {
+    const clean = {};
+    for (const key of ['savePath', 'mkvMergePath', 'ffmpegPath', 'biliCachePath', 'libraries']) {
+      if (patch && typeof patch[key] === 'string') clean[key] = patch[key].trim();
+    }
+    const out = await service.saveConfig(clean);
+    service.resetMkvCache();
+    scheduleSubscriptionTimer();
+    return { ok: true, config: out };
+  });
+
+  handle('tools:info', async () => {
+    const [mkv, ffmpeg] = await Promise.all([service.mkvInfo(), service.ffmpegInfo()]);
+    return { ok: true, mkv, ffmpeg };
+  });
+
+  handle('dialog:pickFolder', async (_event, opts = {}) => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: String(opts.title || '选择文件夹'),
+      defaultPath: opts.defaultPath ? String(opts.defaultPath) : undefined,
+      properties: ['openDirectory'],
+    });
+    return { ok: true, path: r.canceled || !r.filePaths.length ? '' : r.filePaths[0] };
+  });
+
+  handle('dialog:pickFile', async (_event, opts = {}) => {
+    const filters = Array.isArray(opts.filters) ? opts.filters : undefined;
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: String(opts.title || '选择文件'),
+      defaultPath: opts.defaultPath ? String(opts.defaultPath) : undefined,
+      properties: ['openFile'],
+      filters,
+    });
+    return { ok: true, path: r.canceled || !r.filePaths.length ? '' : r.filePaths[0] };
+  });
+
+  /** 扫描中转站：视频 / 字幕 / 自动配对结果（给压制器列表用）。 */
+  handle('staging:scan', async () => {
+    const cfg = await service.loadConfig();
+    const staging = String(cfg.savePath || '').trim();
+    if (!staging) return { ok: false, reason: '尚未配置下载中转站目录：先在上面选一个目录并保存' };
+    const info = await service.mkvInfo();
+    if (!info.ok) {
+      return { ok: false, reason: 'MKVToolNix 不可用：请安装后在设置里填 mkvmerge 路径（或用内置工具）', mkv: info };
+    }
+    const { videos, subtitles } = await service.scanStaging(staging);
+    const pairs = await service.matchPairs(videos, subtitles);
+    return {
+      ok: true,
+      staging,
+      mkv: info,
+      counts: { videos: videos.length, subtitles: subtitles.length },
+      matched: pairs.matched,
+      matchedCount: pairs.matched.length,
+      unmatchedVideos: pairs.unmatchedVideos,
+      unusedSubtitles: pairs.unusedSubtitles,
+    };
+  });
+
+  /** 完整文件列表（留给以后的手动配对）。 */
+  handle('staging:files', async () => {
+    const cfg = await service.loadConfig();
+    const staging = String(cfg.savePath || '').trim();
+    if (!staging) return { ok: false, reason: '尚未配置下载中转站目录' };
+    const { videos, subtitles } = await service.scanStaging(staging);
+    return { ok: true, staging, videos, subtitles };
+  });
+
+  /** 压制选中的配对 → <中转站>/压制后/<番名>/<视频名>.mkv */
+  handle('mkv:process', async (_event, payload = {}) => {
+    const pairs = Array.isArray(payload.pairs) ? payload.pairs : [];
+    if (pairs.length === 0) return { ok: false, reason: '没有要压制的条目' };
+    const MAX_BATCH = 10;
+    if (pairs.length > MAX_BATCH) {
+      return { ok: false, reason: `单次最多 ${MAX_BATCH} 个，当前 ${pairs.length} 个`, limit: MAX_BATCH, requested: pairs.length };
+    }
+    const info = await service.mkvInfo();
+    if (!info.ok) return { ok: false, reason: 'MKVToolNix 不可用' };
+    const cfg = await service.loadConfig();
+    const staging = String(cfg.savePath || '').trim();
+    if (!staging) return { ok: false, reason: '尚未配置下载中转站目录' };
+    const outputRoot = path.join(staging, '压制后');
+    const cover = String(payload.cover || '').trim();
+    const results = [];
+    for (const pair of pairs) {
+      const subs = Array.isArray(pair.subtitles) && pair.subtitles.length > 0
+        ? pair.subtitles.map(String)
+        : (pair.subtitle ? [String(pair.subtitle)] : []);
+      if (!pair.video || subs.length === 0) {
+        results.push({ ...pair, ok: false, reason: '视频或字幕缺失' });
+        continue;
+      }
+      try {
+        const r = await service.processPair({
+          video: String(pair.video),
+          subtitle: subs[0],
+          subtitles: subs,
+          cover: cover || undefined,
+          outputRoot,
+          mkv: info,
+        });
+        results.push({ ...pair, ...r });
+      } catch (err) {
+        results.push({ ...pair, ok: false, reason: zhError(err) });
+      }
+    }
+    return {
+      ok: results.every((r) => r.ok),
+      outputRoot,
+      total: results.length,
+      done: results.filter((r) => r.ok).length,
+      results,
+    };
+  });
+
+  /** 封面压制：列出可换封面的视频（MKV 全部；MP4/M4V 需 ffmpeg 可用）。 */
+  handle('cover:list', async () => {
+    const cfg = await service.loadConfig();
+    const staging = String(cfg.savePath || '').trim();
+    if (!staging) return { ok: false, reason: '尚未配置下载中转站目录' };
+    const { videos } = await service.scanStaging(staging);
+    const mkvs = videos.filter((v) => /\.mkv$/i.test(v));
+    const allMp4 = videos.filter((v) => /\.(mp4|m4v)$/i.test(v));
+    const ff = await service.ffmpegInfo();
+    const mkv = await service.mkvInfo();
+    const mp4s = ff.ok ? allMp4 : [];
+    return {
+      ok: true,
+      staging,
+      videos: [...mkvs, ...mp4s],
+      counts: { mkv: mkvs.length, mp4: mp4s.length },
+      mkvOk: mkv.ok,
+      ffmpegOk: ff.ok,
+      skippedMp4: ff.ok ? 0 : allMp4.length,
+      totalVideos: videos.length,
+      skippedOther: videos.length - mkvs.length - allMp4.length,
+    };
+  });
+
+  /** 封面压制：MKV 原地改附件；MP4 用 ffmpeg 重封装（只 copy）。 */
+  handle('cover:process', async (_event, payload = {}) => {
+    const cover = String(payload.cover || '').trim();
+    const videos = Array.isArray(payload.videos) ? payload.videos.filter((v) => typeof v === 'string' && v) : [];
+    if (!cover) return { ok: false, reason: '没有指定封面图片' };
+    if (videos.length === 0) return { ok: false, reason: '没有勾选视频' };
+    const MAX_BATCH = 20;
+    if (videos.length > MAX_BATCH) return { ok: false, reason: `单次最多 ${MAX_BATCH} 个，当前 ${videos.length} 个`, limit: MAX_BATCH, requested: videos.length };
+    const needsMp4 = videos.some((v) => /\.(mp4|m4v)$/i.test(v));
+    const needsMkv = videos.some((v) => !/\.(mp4|m4v)$/i.test(v));
+    const mkv = needsMkv ? await service.mkvInfo() : { ok: false };
+    const ff = needsMp4 ? await service.ffmpegInfo() : { ok: false };
+    const results = [];
+    for (const video of videos) {
+      const isMp4 = /\.(mp4|m4v)$/i.test(video);
+      if (isMp4) {
+        if (!ff.ok) { results.push({ video, ok: false, reason: 'MP4 封面需要 ffmpeg' }); continue; }
+        results.push(await service.processCoverMp4({ video, cover, ffmpeg: ff }));
+      } else {
+        if (!mkv.ok) { results.push({ video, ok: false, reason: 'MKVToolNix 不可用' }); continue; }
+        results.push(await service.processCoverOnly({ video, cover, mkv }));
+      }
+    }
+    return { ok: true, total: videos.length, done: results.filter((r) => r.ok).length, results };
+  });
+
+  /** B 站缓存：扫描 m4s 音视频对（输出目录与字幕压制共用 <中转站>/压制后）。 */
+  handle('bili:scan', async () => {
+    const cfg = await service.loadConfig();
+    const dir = String(cfg.biliCachePath || '').trim();
+    if (!dir) return { ok: false, reason: '尚未设置 B 站缓存目录' };
+    const staging = String(cfg.savePath || '').trim();
+    const outRoot = staging ? path.join(staging, '压制后') : '';
+    return await service.scanBiliCache(dir, { outputRoot: outRoot });
+  });
+
+  /** B 站缓存：把选中的 m4s 对合回 MP4。 */
+  handle('bili:convert', async (_event, payload = {}) => {
+    const ff = await service.ffmpegInfo();
+    if (!ff.ok) return { ok: false, reason: 'ffmpeg 不可用（B 站缓存合流需要 ffmpeg）' };
+    const cfg = await service.loadConfig();
+    const root = String(cfg.biliCachePath || '').trim();
+    if (!root) return { ok: false, reason: '尚未设置 B 站缓存目录' };
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (items.length === 0) return { ok: false, reason: '没有选中的条目' };
+    const MAX_BATCH = 20;
+    if (items.length > MAX_BATCH) return { ok: false, reason: `单次最多 ${MAX_BATCH} 个，当前 ${items.length} 个`, limit: MAX_BATCH, requested: items.length };
+    const staging = String(cfg.savePath || '').trim();
+    const outRoot = staging ? path.join(staging, '压制后') : path.join(root, '转换后');
+    try {
+      const result = await service.convertBiliBatch({
+        items: items.map((it) => ({ title: String(it.title || ''), video: String(it.video || ''), audio: String(it.audio || '') })),
+        outputRoot: outRoot,
+        ffmpeg: ff,
+      });
+      return { ...result, outputRoot: outRoot };
+    } catch (err) {
+      return { ok: false, reason: zhError(err) };
+    }
+  });
+
+  /* ================= 搜索 ================= */
+
+  handle('sources:list', async () => ({ ok: true, sources: service.sources.list() }));
+
+  handle('sources:search', async (_event, payload = {}) => {
+    const src = String(payload.source || 'mikan');
+    const q = String(payload.keyword || '').trim();
+    if (!q) return { ok: false, reason: '关键词不能为空', items: [], total: 0 };
+    const filters = payload.filters && typeof payload.filters === 'object' ? payload.filters : {};
+    const limit = Number(payload.limit) || undefined;
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, reason: '搜索超时（站点暂时不可达）', items: [], total: 0 }), 60000);
+    });
+    try {
+      const result = await Promise.race([
+        service.sources.search(src, { keyword: q, filters, limit, withHash: payload.withHash === true }),
+        timeout,
+      ]);
+      return { ...result, query: q, source: src };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  /* ================= 追番 ================= */
+
+  handle('mikan:season', async (_event, args = {}) => {
+    const year = Number(args.year) || new Date().getFullYear();
+    const season = String(args.season || '');
+    const groups = await service.seasonList(year, season);
+    return { ok: true, year, season, groups };
+  });
+
+  handle('mikan:bangumi', async (_event, args = {}) => {
+    const id = String(args.bangumiId || '');
+    if (!id) return { ok: false, reason: '缺少 bangumiId' };
+    const info = await service.bangumiInfo(id, String(args.title || ''));
+    return { ok: true, ...info };
+  });
+
+  handle('mikan:works', async (_event, args = {}) => {
+    const id = String(args.bangumiId || '');
+    if (!id) return { ok: false, reason: '缺少 bangumiId' };
+    const r = await service.works(id, String(args.subgroupId || ''), args.limit || 60);
+    return { ok: true, ...r };
+  });
+
+  handle('sub:schedule', async () => ({ ok: true, subscriptions: await service.store.listSubscriptions() }));
+
+  handle('sub:subscribe', async (_event, args = {}) => {
+    if (!args.bangumiId || !args.subgroupName) return { ok: false, reason: 'bangumiId 和 subgroupName 必填' };
+    const r = await service.subscribeGroup(args);
+    return { ok: true, ...r };
+  });
+
+  handle('sub:silent', async (_event, args = {}) => {
+    const rec = await service.store.updateSubscription(String(args.id || ''), { status: args.silent ? 'silent' : 'active' });
+    return { ok: Boolean(rec), subscription: rec };
+  });
+
+  handle('sub:remove', async (_event, args = {}) => {
+    const removed = await service.store.removeSubscription(String(args.id || ''));
+    return { ok: removed > 0, removed };
+  });
+
+  handle('sub:advance', async (_event, args = {}) => {
+    const rec = await service.store.advanceGroup(String(args.bangumiId || args.title || ''), String(args.subgroupId || args.subgroupName || ''), args.episode);
+    return { ok: Boolean(rec), subscription: rec };
+  });
+
+  /* ================= 更新检查 ================= */
+
+  handle('updates:status', async () => {
+    const { at, updates } = await service.store.getLastUpdates();
+    const subs = await service.store.listSubscriptions();
+    const count = updates.length;
+    return {
+      ok: true,
+      at,
+      checkedAt: at,
+      subscriptions: subs.length,
+      count,
+      titles: updates.map((u) => u.title),
+      level: count === 0 ? 'none' : (count <= 2 ? 'few' : 'many'),
+      details: updates,
+      updates,
+    };
+  });
+
+  handle('updates:check', async () => {
+    const r = await runSubscriptionCheck('manual');
+    if (!r) return { ok: false, reason: '正在检查订阅更新，请稍候' };
+    return r;
+  });
+
+  handle('updates:ack', async () => {
+    const r = await service.store.ackUpdates();
+    return { ok: true, ...r };
+  });
+
+  /* ================= 点单 / 下载 ================= */
+
+  /* ================= 状态总览（连接模式 / 下载器 / 各源连接状态） ================= */
+
+  let statusCache = { at: 0, data: null };
+  handle('status:overview', async (_event, args = {}) => {
+    const force = args && args.force === true;
+    if (!force && statusCache.data && Date.now() - statusCache.at < 30000) return statusCache.data;
+    const list = service.sources.list();
+    const labelOf = {};
+    for (const d of list) labelOf[d.id] = d.label || d.id;
+    const probeSources = list.map((d) => service.sources.get(d.id)).filter((s) => s && typeof s.probe === 'function');
+    const [envRes, dlRes, probedRes] = await Promise.all([
+      service.detectEnv(force).catch((err) => ({ mode: '', proxy: '', mikanOk: false, nyaaOk: false, mikanReason: zhError(err), nyaaReason: zhError(err) })),
+      service.downloaderInfo().catch((err) => ({ type: '', ok: false, reason: zhError(err) })),
+      Promise.all(probeSources.map(async (src) => {
+        const started = Date.now();
+        try {
+          const r = await Promise.race([
+            src.probe(),
+            new Promise((resolve) => setTimeout(() => resolve({ ok: false, reason: '探测超时' }), 6000)),
+          ]);
+          return { id: src.id, ok: Boolean(r && r.ok), reason: (r && r.reason) || '', ms: Date.now() - started };
+        } catch (err) {
+          return { id: src.id, ok: false, reason: zhError(err), ms: Date.now() - started };
+        }
+      })),
+    ]);
+    const env = envRes || {};
+    const dl = dlRes || {};
+    const probed = new Map(probedRes.map((p) => [p.id, p]));
+    const sources = [];
+    for (const d of list) {
+      const id = d.id;
+      if (id === 'mikan') {
+        sources.push({ id, label: labelOf[id], ok: Boolean(env.mikanOk), reason: env.mikanOk ? '' : (env.mikanReason || '') });
+      } else if (id === 'nyaa') {
+        // Bangumi API 的连通性气泡：放在蜜柑计划与 nyaa 之间
+        if (!sources.some((s) => s.id === 'bgm')) {
+          sources.push({ id: 'bgm', label: 'Bangumi API', ok: Boolean(env.bgmOk), reason: env.bgmOk ? '' : (env.bgmReason || '') });
+        }
+        sources.push({ id, label: labelOf[id], ok: Boolean(env.nyaaOk), reason: env.nyaaOk ? '' : (env.nyaaReason || '') });
+      } else if (probed.has(id)) {
+        const p = probed.get(id);
+        sources.push({ id, label: labelOf[id], ok: p.ok, reason: p.reason || '', ms: p.ms });
+      }
+    }
+    for (const p of probedRes) {
+      if (!sources.some((s) => s.id === p.id)) sources.push({ id: p.id, label: labelOf[p.id] || p.id, ok: p.ok, reason: p.reason || '', ms: p.ms });
+    }
+    const data = {
+      ok: true,
+      at: new Date().toISOString(),
+      env: {
+        mode: env.mode || '', proxy: env.proxy || '',
+        mikanOk: Boolean(env.mikanOk), nyaaOk: Boolean(env.nyaaOk),
+        mikanReason: env.mikanReason || '', nyaaReason: env.nyaaReason || '',
+        mikanBase: env.mikanBase || '', nyaaBase: env.nyaaBase || '',
+        bgmOk: Boolean(env.bgmOk), bgmReason: env.bgmReason || '',
+      },
+      downloader: dl,
+      sources,
+    };
+    statusCache = { at: Date.now(), data };
+    return data;
+  });
+
+  const DESKTOP_SESSION = 'desktop';
+  handle('order:get', async () => ({ ok: true, ...(await service.store.getOrder(DESKTOP_SESSION)) }));
+  handle('order:add', async (_event, items = []) => {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) return { ok: false, reason: '没有要加入点单的条目' };
+    return { ok: true, ...(await service.store.addOrderItems(DESKTOP_SESSION, list)) };
+  });
+  handle('order:remove', async (_event, hash = '') => ({ ok: true, ...(await service.store.removeOrderItem(DESKTOP_SESSION, String(hash))) }));
+  handle('order:clear', async () => ({ ok: true, ...(await service.store.consumeOrderItems(DESKTOP_SESSION, [])) }));
+  handle('order:confirm', async (_event, hashes = []) => {
+    const order = await service.store.getOrder(DESKTOP_SESSION);
+    const list = Array.isArray(hashes) && hashes.length > 0 ? hashes : order.items.map((i) => i.hash);
+    if (list.length === 0) return { ok: false, reason: '点单是空的' };
+    const cfg = await service.loadConfig();
+    if (!cfg.savePath) return { ok: false, reason: '未配置下载目录（savePath）' };
+    const client = await service.downloaderClient();
+    const auth = await client.checkAuth();
+    if (!auth.ok) return { ok: false, reason: `下载器未就绪：${auth.reason}` };
+    const results = [];
+    for (const hash of list) {
+      const added = await client.addMagnet(service.magnetFromHash(String(hash), ''), cfg.savePath);
+      results.push({ hash, added: added.ok, message: added.message });
+    }
+    const okList = results.filter((r) => r.added).map((r) => r.hash);
+    const removed = okList.length ? (await service.store.consumeOrderItems(DESKTOP_SESSION, okList)).removed : 0;
+    return { ok: okList.length > 0, added: okList.length, total: list.length, removed, results };
+  });
+  handle('downloader:info', async () => ({ ok: true, info: await service.downloaderInfo() }));
+
+  /** 直接下载（插件 /download 的桌面版）：把 hash 直接交给下载器，不经点单。 */
+  handle('download:direct', async (_event, payload = {}) => {
+    const hashes = Array.isArray(payload.hashes) ? payload.hashes.map(String).filter(Boolean) : [];
+    if (hashes.length === 0) return { ok: false, reason: '没有要下载的条目' };
+    const cfg = await service.loadConfig();
+    if (!cfg.savePath) return { ok: false, reason: '尚未配置下载目录（请先在媒体库部署，或在设置里填下载目录）' };
+    const client = await service.downloaderClient();
+    const auth = await client.checkAuth();
+    if (!auth.ok) return { ok: false, reason: `下载器未就绪：${auth.reason}` };
+    const results = [];
+    for (const hash of hashes) {
+      try {
+        const added = await client.addMagnet(service.magnetFromHash(hash, ''), cfg.savePath);
+        results.push({ hash, added: Boolean(added && added.ok), message: (added && added.message) || '' });
+      } catch (err) {
+        results.push({ hash, added: false, message: zhError(err) });
+      }
+    }
+    const done = results.filter((r) => r.added).length;
+    return { ok: done > 0, total: results.length, done, results };
+  });
+
+  /* ================= 设置 ================= */
+
+  handle('config:setMany', async (_event, patch = {}) => {
+    const allowed = ['downloader', 'proxy', 'bitcometBase', 'bitcometUser', 'bitcometPassword', 'qbittorrentBase', 'qbittorrentUser', 'qbittorrentPassword', 'mikanBase', 'bgmBase', 'nyaaBase', 'animesgardenBase', 'bangumimoeBase', 'dmhyBase', 'acgripBase', 'anibtBase', 'savePath', 'checkIntervalMinutes', 'namePreference', 'mkvMergePath', 'ffmpegPath', 'biliCachePath', 'libraries'];
+    const clean = {};
+    for (const key of allowed) {
+      if (!patch || patch[key] === undefined) continue;
+      if (key === 'libraries') {
+        if (Array.isArray(patch[key])) clean[key] = patch[key].map((v) => String(v || '').trim()).filter(Boolean);
+      } else clean[key] = typeof patch[key] === 'string' ? patch[key].trim() : patch[key];
+    }
+    if (Object.keys(clean).length === 0) return { ok: false, reason: '没有可更新的字段' };
+    const out = await service.saveConfig(clean);
+    service.resetEnv();
+    if ('mkvMergePath' in clean || 'ffmpegPath' in clean) service.resetMkvCache();
+    scheduleSubscriptionTimer();
+    return { ok: true, config: out };
+  });
+
+  handle('clipboard:write', async (_event, text = '') => { clipboard.writeText(String(text)); return { ok: true }; });
+
+  /* ================= 媒体库 ================= */
+
+  handle('media:op', async (_event, args = {}) => {
+    const action = String(args.action || '');
+    if (action !== 'deploy' && action !== 'organize') return { ok: false, reason: '不支持的动作' };
+    const r = await service.deployLibrary(action, { library: String(args.library || ''), apply: args.apply === true });
+    return { ok: r?.ok !== false, action, ...r };
+  });
+
+  /** 季表索引（catalog）：build=true 重建，否则只报状态。 */
+  handle('media:catalog', async (_event, args = {}) => {
+    if (args.build === true) {
+      const r = await service.buildCatalog({ years: args.years, force: args.force === true });
+      return { ok: true, ...r };
+    }
+    const catalog = await loadCatalog();
+    const seasons = indexedSeasons(catalog).sort();
+    let series = 0;
+    for (const key of seasons) series += (catalog.seasons[key] || []).length;
+    return {
+      ok: true,
+      updatedAt: catalog.updatedAt || '',
+      seasons: seasons.length,
+      series,
+      names: Object.keys(catalog.names || {}).length,
+      latest: seasons.slice(-4),
+    };
+  });
+
+  /** 名称库（bangumi-data）：rebuild=true 重新下载并建索引，否则只报状态。 */
+  handle('media:names', async (_event, args = {}) => {
+    if (args.rebuild !== true) return { ok: true, ...(await service.bgmIndexStatus()) };
+    const e = await service.detectEnv();
+    const cfg = await service.loadConfig();
+    const proxy = e.proxy || cfg.proxy || '';
+    // 国内直连实测：jsdmirror 最快，gcore 也可用；raw / jsdelivr 常被重置；
+    // fastly 与 api.github 慢一些，放最后兜底。有代理时全部走代理。
+    const sources = [
+      { name: 'jsdmirror', url: 'https://cdn.jsdmirror.com/gh/bangumi-data/bangumi-data@master/dist/data.json', timeout: 25000 },
+      { name: 'gcore.jsdelivr.net', url: 'https://gcore.jsdelivr.net/gh/bangumi-data/bangumi-data@master/dist/data.json', timeout: 45000 },
+      { name: 'raw.githubusercontent.com', url: 'https://raw.githubusercontent.com/bangumi-data/bangumi-data/master/dist/data.json', timeout: 20000 },
+      { name: 'cdn.jsdelivr.net', url: 'https://cdn.jsdelivr.net/gh/bangumi-data/bangumi-data@master/dist/data.json', timeout: 20000 },
+      { name: 'fastly.jsdelivr.net', url: 'https://fastly.jsdelivr.net/gh/bangumi-data/bangumi-data@master/dist/data.json', timeout: 45000 },
+      { name: 'api.github.com', url: 'https://api.github.com/repos/bangumi-data/bangumi-data/contents/dist/data.json', headers: { Accept: 'application/vnd.github.raw' }, timeout: 60000 },
+    ];
+    const errors = [];
+    for (const src of sources) {
+      try {
+        const res = await service.fetchText(src.url, { proxy, timeout: src.timeout, headers: src.headers || { Accept: '*/*' } });
+        if (res.status !== 200) { errors.push(`${src.name}：HTTP ${res.status}`); continue; }
+        const index = service.buildIndexFromData(JSON.parse(res.body));
+        await service.saveBgmIndex(index);
+        return { ok: true, entries: Object.keys(index).length, source: src.url, used: src.name, warnings: errors };
+      } catch (err) {
+        errors.push(`${src.name}：${zhError(err)}`);
+      }
+    }
+    return {
+      ok: false,
+      reason: `名称库数据下载失败（${errors.length} 个源都失败）——${errors.join('；')}。可在「设置 → 网络 / 镜像」里填可用的代理后重试。`,
+      errors,
+    };
+  });
+
+  /** 对齐（align）：把本地媒体库/下载目录扫描出的番，和订阅、名称库比对。只读，不动文件。 */
+  handle('media:align', async (_event, args = {}) => {
+    const e = await service.detectEnv();
+    const cfg = await service.loadConfig();
+    const rawRoots = Array.isArray(args.root)
+      ? args.root
+      : String(args.root || '').split(',').map((s) => s.trim()).filter(Boolean);
+    // 所有已保存的媒体库都参与对齐；额外填的目录也并进来（去重）
+    const savedLibs = Array.isArray(cfg.libraries) ? cfg.libraries.map((s) => String(s || '').trim()).filter(Boolean) : [];
+    const merged = [...new Set([...savedLibs, ...rawRoots.map((s) => String(s || '').trim()).filter(Boolean)])];
+    const fallback = (await service.stagingDir()) || cfg.savePath || '';
+    const roots = merged.length > 0 ? merged : (fallback ? [fallback] : []);
+    if (roots.length === 0) return { ok: false, reason: '未配置下载目录（savePath），请先部署媒体库或填扫描目录' };
+    const scan = service.scanLibrary(roots, { maxDepth: Number(args.maxDepth) || 6 });
+    const subs = await service.store.listSubscriptions();
+    const index = await service.loadBgmIndex();
+    const { matched, usedLocal } = await matchSubscriptions(subs, scan.series, index, async (title) => {
+      try {
+        const resolved = await service.resolveNames(title, {
+          base: e.bgmBase || cfg.bgmBase || '',
+          proxy: e.bgmViaProxy ? (e.proxy || '') : '',
+          detail: true,
+          limit: 1,
+        });
+        return resolved.matches?.[0]?.en || '';
+      } catch {
+        return '';
+      }
+    });
+    const unsubscribed = scan.series
+      .filter((s) => !usedLocal.has(normTitle(s.title)))
+      .slice(0, 30)
+      .map((s) => ({
+        title: s.title,
+        totalEpisodes: s.totalEpisodes,
+        groups: s.groups.map((g) => ({ group: g.group, count: g.count, range: g.range })),
+      }));
+    service.setLastAlign({
+      at: new Date().toISOString(),
+      roots,
+      counts: {
+        matched: matched.length,
+        confirmed: matched.filter((m) => m.found && !m.needsConfirm).length,
+        suspected: matched.filter((m) => m.needsConfirm).length,
+      },
+      decisions: matched.slice(0, 40).map((m) => ({
+        title: m.title,
+        localTitle: m.localTitle,
+        confidence: m.confidence,
+        matchedKey: m.matchedKey,
+        needsConfirm: m.needsConfirm,
+        suspectedTitle: m.suspectedTitle,
+      })),
+    });
+    return {
+      ok: true,
+      roots,
+      scanned: { files: scan.files, unparsed: scan.unparsed, series: scan.series.length },
+      matched,
+      unsubscribed,
+    };
+  });
+
+  /* ================= 应用自动更新（electron-updater） ================= */
+
+  handle('app:updateCheck', async () => runAppUpdateCheck('ipc'));
+  handle('app:updateInstall', async () => {
+    if (!app.isPackaged) return { ok: false, reason: '开发模式不安装更新' };
+    if (!appUpdateDownloaded) return { ok: false, reason: '还没有下载好更新' };
+    setImmediate(() => {
+      isQuitting = true;
+      try { autoUpdater.quitAndInstall(); } catch (err) { console.error('[dsh-mikan] quitAndInstall failed:', err); }
+    });
+    return { ok: true };
+  });
+  handle('app:updateState', async () => ({ ok: true, state: appUpdateStatus }));
+
+  /* ================= 内置工具在线更新（FFmpeg / MKVToolNix） ================= */
+
+  const execFileAsync = promisify(execFile);
+  /** 只读内置（resources/bin）里的 exe 版本 —— 不管设置里填的自定义路径 */
+  async function bundledVersions() {
+    const out = { ffmpeg: '', mkvtoolnix: '' };
+    try {
+      const r = await execFileAsync(path.join(BIN_DIR, 'ffmpeg.exe'), ['-version'], { timeout: 15000, windowsHide: true });
+      const m = String(r.stdout || '').match(/ffmpeg version\s+(\S+)/i);
+      if (m) out.ffmpeg = m[1].split('-')[0] || m[1];
+    } catch { /* 没装/不可用 */ }
+    try {
+      const r = await execFileAsync(path.join(BIN_DIR, 'mkvmerge.exe'), ['--version'], { timeout: 15000, windowsHide: true });
+      const m = String(r.stdout || '').match(/mkvmerge\s+(v[\d.]+)/i);
+      if (m) out.mkvtoolnix = m[1];
+    } catch { /* ignore */ }
+    return out;
+  }
+  let toolUpdateBusy = false;
+  handle('tools:updateCheck', async () => {
+    const cfg = await service.loadConfig();
+    const r = await checkToolUpdates({ proxy: String(cfg.proxy || ''), current: await bundledVersions() });
+    return { ok: true, ...r };
+  });
+  handle('tools:updateRun', async () => {
+    if (toolUpdateBusy) return { ok: false, reason: '正在更新内置工具，请稍候' };
+    toolUpdateBusy = true;
+    try {
+      const cfg = await service.loadConfig();
+      const proxy = String(cfg.proxy || '');
+      const check = await checkToolUpdates({ proxy, current: await bundledVersions() });
+      const workDir = path.join(BASE_DIR, 'tool-updates');
+      const results = [];
+      for (const tool of ['ffmpeg', 'mkvtoolnix']) {
+        const info = check.tools[tool];
+        if (!info || !info.ok || info.upToDate) continue;
+        sendToWindow('tool-update-progress', { tool, phase: 'start', latest: info.latest });
+        const r = await updateBundledTool(tool, {
+          proxy,
+          bundledDir: BIN_DIR,
+          workDir,
+          onProgress: (p) => sendToWindow('tool-update-progress', p),
+        });
+        results.push(r);
+      }
+      service.resetMkvCache();
+      try { service.resetEnv(); } catch { /* ignore */ }
+      const [mkv, ff] = await Promise.all([service.mkvInfo(), service.ffmpegInfo()]);
+      return { ok: results.every((r) => r.ok), results, tools: { mkv, ffmpeg: ff } };
+    } finally {
+      toolUpdateBusy = false;
+    }
+  });
+}
+
+/* ================= 托盘 / 后台定时检查 / 自动更新 ================= */
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function sendToWindow(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+function notify({ title, body, onClick }) {
+  try {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: title || '追番助手', body: body || '' });
+    if (onClick) n.on('click', onClick);
+    n.show();
+  } catch { /* 通知失败不影响主流程 */ }
+}
+
+/** 手动 / 定时 / 托盘触发共用：检查订阅更新 → 有更新就发系统通知并通知页面刷新。 */
+async function runSubscriptionCheck(source = 'manual') {
+  if (subCheckRunning) return null;
+  subCheckRunning = true;
+  try {
+    const subs = await service.store.listSubscriptions();
+    if (subs.length === 0) return { ok: true, subscriptions: 0, updates: [], skipped: true };
+    const result = await service.checkAll();
+    const updates = result.updates || [];
+    if (updates.length > 0) {
+      if (source !== 'manual') {
+        const brief = updates.slice(0, 3).map((u) => `${u.title}（新 ${u.count} 集）`).join('、');
+        notify({ title: '追番助手', body: `有 ${updates.length} 条订阅更新：${brief}${updates.length > 3 ? ' 等' : ''}`, onClick: () => showMainWindow() });
+      }
+    } else if (source === 'tray') {
+      notify({ title: '追番助手', body: '订阅已是最新，没有新集。' });
+    }
+    sendToWindow('updates:changed', { at: new Date().toISOString(), count: updates.length });
+    return { ok: true, subscriptions: result.subscriptions, updates };
+  } catch (err) {
+    if (source === 'tray' || source === 'timer') notify({ title: '追番助手', body: '订阅检查失败：' + zhError(err) });
+    sendToWindow('updates:check-error', { message: zhError(err) });
+    return { ok: false, reason: zhError(err) };
+  } finally {
+    subCheckRunning = false;
+  }
+}
+
+/** 按 checkIntervalMinutes 排下一次订阅检查；保存设置后会重新排。 */
+async function scheduleSubscriptionTimer() {
+  if (checkTimer) { clearTimeout(checkTimer); checkTimer = null; }
+  if (SMOKE) return;
+  let minutes = 30;
+  try {
+    const cfg = await service.loadConfig();
+    minutes = Math.max(5, Number(cfg.checkIntervalMinutes) || 30);
+  } catch { /* 用默认间隔 */ }
+  checkTimer = setTimeout(async () => {
+    try { await runSubscriptionCheck('timer'); } catch { /* ignore */ }
+    scheduleSubscriptionTimer();
+  }, minutes * 60 * 1000);
+  if (checkTimer.unref) checkTimer.unref();
+}
+
+/* ---- 应用更新（electron-updater） ---- */
+
+function sendUpdateStatus(patch) {
+  Object.assign(appUpdateStatus, patch);
+  sendToWindow('app:update-status', { ...appUpdateStatus });
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on('checking-for-update', () => sendUpdateStatus({ state: 'checking', message: '' }));
+    autoUpdater.on('update-available', (info) => {
+      sendUpdateStatus({ state: 'available', version: info?.version || '', message: '' });
+      if (!SMOKE) notify({ title: '追番助手', body: `发现新版本 v${info?.version || ''}，正在后台下载…` });
+    });
+    autoUpdater.on('update-not-available', (info) => sendUpdateStatus({ state: 'not-available', version: info?.version || VERSION, message: '' }));
+    autoUpdater.on('download-progress', (p) => sendUpdateStatus({ state: 'downloading', percent: Math.round(Number(p?.percent) || 0) }));
+    autoUpdater.on('update-downloaded', (info) => {
+      appUpdateDownloaded = true;
+      sendUpdateStatus({ state: 'downloaded', version: info?.version || '', message: '' });
+      if (!SMOKE) notify({ title: '追番助手', body: `新版本 v${info?.version || ''} 已下载，退出时自动安装；也可以在「设置 → 应用更新」里点「重启并安装」。`, onClick: () => showMainWindow() });
+    });
+    autoUpdater.on('error', (err) => sendUpdateStatus({ state: 'error', message: zhError(err) }));
+  } catch { /* 自动更新不可用不影响使用 */ }
+}
+
+async function runAppUpdateCheck(source = 'manual') {
+  if (!app.isPackaged) return { ok: false, reason: '开发模式不检查应用更新（安装版 / 免装包才会检查）' };
+  if (appUpdateBusy) return { ok: true, busy: true, state: appUpdateStatus.state };
+  appUpdateBusy = true;
+  try {
+    const r = await autoUpdater.checkForUpdates();
+    if (!r) {
+      sendUpdateStatus({ state: 'error', message: '当前环境不支持自动更新' });
+      return { ok: false, reason: '当前环境不支持自动更新' };
+    }
+    return { ok: true, latest: r.updateInfo?.version || '', current: app.getVersion(), state: appUpdateStatus.state };
+  } catch (err) {
+    sendUpdateStatus({ state: 'error', message: zhError(err) });
+    if (source === 'tray') notify({ title: '追番助手', body: '检查应用更新失败：' + zhError(err) });
+    return { ok: false, reason: zhError(err) };
+  } finally {
+    appUpdateBusy = false;
+  }
+}
+
+function createTray() {
+  if (tray) return;
+  let img = nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.ico'));
+  if (img.isEmpty()) img = nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon-180.png'));
+  if (img.isEmpty()) return;
+  try {
+    tray = new Tray(img);
+    tray.setToolTip(`追番助手${VERSION ? ' ' + VERSION : ''}`);
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开追番助手', click: () => showMainWindow() },
+      { label: '检查订阅更新', click: () => { showMainWindow(); runSubscriptionCheck('tray'); } },
+      { label: '检查应用更新', click: () => { showMainWindow(); runAppUpdateCheck('tray'); } },
+      { type: 'separator' },
+      { label: '退出', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  } catch (err) {
+    console.error('[dsh-mikan] tray init failed:', err);
+  }
+}
+
+async function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    minWidth: 860,
+    minHeight: 560,
+    title: '追番助手',
+    backgroundColor: '#0f1115',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(HERE, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  await mainWindow.loadFile(path.join(HERE, 'renderer', 'index.html'));
+  mainWindow.on('closed', () => { mainWindow = null; });
+  // 关闭窗口 = 隐藏到托盘（仍在后台按间隔检查订阅）；真正退出走托盘菜单 / 应用退出
+  mainWindow.on('close', (event) => {
+    if (SMOKE || isQuitting) return;
+    event.preventDefault();
+    mainWindow.hide();
+    if (!hideHintShown) {
+      hideHintShown = true;
+      notify({ title: '追番助手', body: '已最小化到系统托盘，订阅检查仍在后台运行。右键托盘图标可退出。' });
+    }
+  });
+}
+
+app.whenReady().then(async () => {
+  initService();
+  registerIpc();
+  await createWindow();
+  if (SMOKE) {
+    await new Promise((r) => setTimeout(r, 1200));
+    const probe = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const src = await window.dshMikan.sourcesList();
+      const ord = await window.dshMikan.orderGet();
+      const cat = await window.dshMikan.mediaCatalog({ build: false });
+      const nm = await window.dshMikan.mediaNames({ rebuild: false });
+      const au = await window.dshMikan.appUpdateState();
+      await window.dshMikan.setConfigMany({ libraries: ['C:/libA', 'C:/libB'] });
+      const cfg2 = await window.dshMikan.getConfig();
+      return JSON.stringify({
+        title: document.title,
+        sidebar: Boolean(document.querySelector('.sidebar')),
+        tabsInSidebar: document.querySelectorAll('.sidebar #tabs .tab').length,
+        pageTitle: document.getElementById('pageTitle')?.textContent || '',
+        hasApi: typeof window.dshMikan === 'object',
+        tabs: document.querySelectorAll('#tabs .tab').length,
+        sources: (src.sources || []).length,
+        orderItems: (ord.items || []).length,
+        hasCover: typeof window.dshMikan.coverList === 'function',
+        hasBili: typeof window.dshMikan.biliScan === 'function',
+        hasStatus: typeof window.dshMikan.statusOverview === 'function',
+        hasOps: typeof window.dshMikan.mediaAlign === 'function' && typeof window.dshMikan.mediaCatalog === 'function' && typeof window.dshMikan.mediaNames === 'function',
+        hasAppUpdate: typeof window.dshMikan.appUpdateCheck === 'function' && typeof window.dshMikan.appUpdateInstall === 'function',
+        hasToolUpdate: typeof window.dshMikan.toolUpdatesCheck === 'function' && typeof window.dshMikan.toolUpdatesRun === 'function',
+        toolUpdateUi: Boolean(document.getElementById('cfgCheckToolsBtn') && document.getElementById('cfgUpdateToolsBtn')),
+        manualBtn: Boolean(document.getElementById('manualBtn')),
+        weekCols: document.querySelectorAll('#subWeek .week-col').length,
+        weekDashes: document.querySelectorAll('#subWeek .week-empty').length,
+        catalogOk: Boolean(cat && cat.ok),
+        namesOk: Boolean(nm && nm.ok),
+        libControls: Boolean(document.getElementById('libSelect') && document.getElementById('libAddBtn')),
+        librariesSaved: Array.isArray(cfg2 && cfg2.config && cfg2.config.libraries) ? cfg2.config.libraries.length : -1,
+        appUpdateState: au && au.state && au.state.state,
+        withHashVisible: document.getElementById('searchWithHashWrap')?.style.display !== 'none',
+        netVisible: !document.getElementById('netStatus').classList.contains('hidden'),
+        toolsVisible: document.getElementById('chipMkv').style.display !== 'none',
+        statusChipsVisible: document.getElementById('stMode').style.display !== 'none' && document.getElementById('stDownloader').style.display !== 'none',
+        chipMkv: document.getElementById('chipMkv')?.textContent || '',
+        chipFfmpeg: document.getElementById('chipFfmpeg')?.textContent || '',
+        footerHidden: !document.getElementById('footText'),
+        dataDirTextShown: document.body.innerText.includes('数据目录：'),
+        refreshBtnTag: document.getElementById('stRefreshBtn')?.className || '',
+      });
+    })()`);
+    console.log(`DSH_MIKAN_DESKTOP_SMOKE_OK version=${VERSION} ${probe}`);
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'toolupdate') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript('window.dshMikan.toolUpdatesCheck()');
+        console.log('DSH_MIKAN_SMOKE_TOOLUPDATE ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'toolupdateRun') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript('window.dshMikan.toolUpdatesRun()');
+        console.log('DSH_MIKAN_SMOKE_TOOLUPDATE_RUN ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(run) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'names') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript('window.dshMikan.mediaNames({ rebuild: true })');
+        console.log('DSH_MIKAN_SMOKE_NAMES ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(names) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'status') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript('window.dshMikan.statusOverview(true)');
+        console.log('DSH_MIKAN_SMOKE_STATUS ' + JSON.stringify({ env: r.env, sources: (r.sources || []).map((s) => s.id + ':' + s.ok), downloader: r.downloader }));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(status) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'browseUi') {      try {
+        const keepOpen = process.env.DSH_MIKAN_SMOKE_KEEP_OVERLAY === '1';
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const keepOpen = ${keepOpen ? 'true' : 'false'};
+          document.getElementById('openSeasonBtn').click();
+          await new Promise((res) => setTimeout(res, 6000));
+          const out = { hidden: document.getElementById('overlay').classList.contains('hidden'), title: document.getElementById('overlayTitle').innerText, titles: document.querySelectorAll('#overlayContent .titlelink').length, backBtn: (document.getElementById('overlayActions').innerText || '').trim(), text: document.getElementById('overlayContent').innerText.slice(0, 120) };
+          const first = document.querySelector('#overlayContent .titlelink');
+          if (first && !keepOpen) {
+            first.click();
+            await new Promise((res) => setTimeout(res, 9000));
+            out.level2Title = document.getElementById('overlayTitle').innerText;
+            out.level2Rows = document.querySelectorAll('#overlayContent .browse-row').length;
+            out.level2Text = document.getElementById('overlayContent').innerText.slice(0, 120);
+            document.getElementById('overlayClose').click();
+            out.closedAfter = document.getElementById('overlay').classList.contains('hidden');
+          }
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_BROWSEUI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(browseUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'manualUi') {
+      try {
+        const keepOpen = process.env.DSH_MIKAN_SMOKE_KEEP_OVERLAY === '1';
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const keep = ${keepOpen ? 'true' : 'false'};
+          document.getElementById('manualBtn').click();
+          await new Promise((res) => setTimeout(res, 250));
+          const out = { hidden: document.getElementById('overlay').classList.contains('hidden'), title: document.getElementById('overlayTitle').innerText, sections: document.querySelectorAll('#overlayContent .manual-sec').length, lines: document.querySelectorAll('#overlayContent .manual-line').length };
+          if (!keep) {
+            document.getElementById('overlayClose').click();
+            out.closed = document.getElementById('overlay').classList.contains('hidden');
+          }
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_MANUALUI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(manualUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'updatesUi') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const banner = document.getElementById('updateBanner');
+          const out = { bannerText: banner.innerText, bannerClass: banner.className };
+          banner.click();
+          await new Promise((res) => setTimeout(res, 300));
+          out.dialogTitle = document.getElementById('overlayTitle').innerText;
+          out.rows = document.querySelectorAll('#overlayContent .browse-row').length;
+          out.actions = (document.querySelector('#overlayContent .action-bar')?.innerText || '').trim();
+          const ack = [...document.querySelectorAll('#overlayContent button')].find((b) => b.innerText === '我知道了');
+          if (ack) { ack.click(); await new Promise((res) => setTimeout(res, 900)); out.afterAckBanner = banner.innerText; out.overlayHidden = document.getElementById('overlay').classList.contains('hidden'); }
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_UPDATESUI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(updatesUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_SHOT) {
+      try {
+        const shotTab = process.env.DSH_MIKAN_SMOKE_SHOT_TAB;
+        if (shotTab) {
+          await mainWindow.webContents.executeJavaScript(`document.querySelector('#tabs .tab[data-tab="${shotTab}"]')?.click(); true`);
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (process.env.DSH_MIKAN_SMOKE_SHOT_BOTTOM === '1') {
+          await mainWindow.webContents.executeJavaScript("document.querySelector('.main').scrollTop = document.querySelector('.main').scrollHeight; true");
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        mainWindow.showInactive();
+        await new Promise((r) => setTimeout(r, 500));
+        const shot = await mainWindow.webContents.capturePage();
+        (await import('node:fs')).writeFileSync(process.env.DSH_MIKAN_SMOKE_SHOT, shot.toPNG());
+      } catch (err) { console.error('[dsh-mikan] smoke screenshot failed:', err?.message || err); }
+    }
+    app.quit();
+    return;
+  }
+  createTray();
+  setupAutoUpdater();
+  scheduleSubscriptionTimer();
+  if (app.isPackaged) {
+    setTimeout(() => { runAppUpdateCheck('startup'); }, 20000);
+    const appUpdateTimer = setInterval(() => { runAppUpdateCheck('interval'); }, 6 * 60 * 60 * 1000);
+    appUpdateTimer.unref?.();
+  }
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('before-quit', () => { isQuitting = true; });
+
+app.on('window-all-closed', () => {
+  // 非 smoke：关窗口只是隐藏进托盘，进程由托盘「退出」结束
+  if (SMOKE) app.quit();
+});

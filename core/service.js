@@ -54,6 +54,8 @@ function normalizeConfigBases(cfg) {
 
 export function createService(options = {}) {
   const { logger, version = '' } = options;
+  /** 内置工具目录（桌面端的 resources/bin）；插件不传，按原逻辑走 PATH / 常见位置。 */
+  const bundledDir = options.bundledDir || '';
   if (options.dataDir) store.setDataDir(options.dataDir);
 
   function configPath() {
@@ -124,7 +126,7 @@ export function createService(options = {}) {
     const now = Date.now();
     if (mkvCache && now - mkvCache.at < 30000) return mkvCache.value;
     const cfg = await loadConfig();
-    const value = detectMkv(cfg.mkvMergePath || '');
+    const value = detectMkv(cfg.mkvMergePath || '', bundledDir);
     mkvCache = { at: now, value };
     return value;
   }
@@ -134,7 +136,7 @@ export function createService(options = {}) {
     const now = Date.now();
     if (ffmpegCache && now - ffmpegCache.at < 30000) return ffmpegCache.value;
     const cfg = await loadConfig();
-    const value = detectFfmpeg(cfg.ffmpegPath || '');
+    const value = detectFfmpeg(cfg.ffmpegPath || '', bundledDir);
     ffmpegCache = { at: now, value };
     return value;
   }

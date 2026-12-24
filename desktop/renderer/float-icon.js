@@ -16,31 +16,38 @@
   wrap.addEventListener('mouseenter', () => api.floatHover('icon', true));
   wrap.addEventListener('mouseleave', () => api.floatHover('icon', false));
 
-  let drag = null;
+  let dragging = false;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
   let justDragged = false;
-  wrap.addEventListener('mousedown', async (e) => {
-    if (e.button !== 0) return;
-    let pos = { x: 0, y: 0 };
-    try { pos = await api.floatGetPos(); } catch { /* ignore */ }
-    drag = { sx: e.screenX, sy: e.screenY, x: Number(pos.x) || 0, y: Number(pos.y) || 0, moved: false };
-    e.preventDefault();
-  });
-  window.addEventListener('mousemove', (e) => {
-    if (!drag) return;
-    const dx = e.screenX - drag.sx;
-    const dy = e.screenY - drag.sy;
-    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-    if (drag.moved) api.floatSetPos(drag.x + dx, drag.y + dy);
-  });
-  window.addEventListener('mouseup', () => {
-    if (!drag) return;
-    const moved = drag.moved;
-    drag = null;
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    try { api.floatDragEnd(); } catch { /* ignore */ }
     if (moved) {
       justDragged = true;
-      setTimeout(() => { justDragged = false; }, 300);
+      setTimeout(() => { justDragged = false; }, 320);
     }
+  };
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    moved = false;
+    startX = e.screenX;
+    startY = e.screenY;
+    try { wrap.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    try { api.floatDragStart(); } catch { /* ignore */ }
+    e.preventDefault();
   });
+  wrap.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    if (Math.abs(e.screenX - startX) + Math.abs(e.screenY - startY) > 4) moved = true;
+    if (moved) { try { api.floatDragMove(); } catch { /* ignore */ } }
+  });
+  wrap.addEventListener('pointerup', endDrag);
+  wrap.addEventListener('pointercancel', endDrag);
+  window.addEventListener('blur', endDrag);
 
   wrap.addEventListener('click', (e) => {
     if (justDragged) { e.stopPropagation(); return; }

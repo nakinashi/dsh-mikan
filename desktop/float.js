@@ -10,25 +10,31 @@ import { BrowserWindow, ipcMain, screen } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MIKAN_TOOL_LABELS } from '../lib/tool-risk.js';
+import {
+  FLOAT_ICON_SIZE as ICON_SIZE,
+  FLOAT_PANEL_PAD as PAD,
+  FLOAT_BUBBLE_W as BUBBLE_W,
+  FLOAT_BUBBLE_H as BUBBLE_H,
+  computeFloatPanelPlacement,
+} from './float-geometry.js';
 
-const ICON_SIZE = 64;
-const PAD = 12;
-const BUBBLE_W = 348;
-const BUBBLE_H = 428;
 const PANEL_W = BUBBLE_W + PAD * 2;
 const PANEL_H = BUBBLE_H + PAD * 2;
 const MAX_MESSAGES = 60;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, getAria2, service, openMain, showWindowMenu = null }) {
+export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, getAria2, service, openMain, showWindowMenu = null, onEnabledChange = null }) {
   const posFile = path.join(baseDir, 'float-pos.json');
   const msgFile = path.join(baseDir, 'float-messages.json');
+  const prefFile = path.join(baseDir, 'float-prefs.json');
   const state = {
     iconWin: null,
     panelWin: null,
     iconReady: false,
     panelReady: false,
+    enabled: true,
+    drag: null,
     pinned: false,
     hoverIcon: false,
     hoverPanel: false,
@@ -46,6 +52,19 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     lastUpdateSig: '',
     lastAppUpdateKey: '',
   };
+
+  function loadPrefs() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(prefFile, 'utf8'));
+      if (typeof raw.enabled === 'boolean') state.enabled = raw.enabled;
+    } catch { /* 默认显示 */ }
+  }
+  function persistPrefs() {
+    try {
+      fs.mkdirSync(baseDir, { recursive: true });
+      fs.writeFileSync(prefFile, JSON.stringify({ enabled: state.enabled }), 'utf8');
+    } catch { /* ignore */ }
+  }
 
   function loadMessages() {
     try {
@@ -67,6 +86,13 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       const raw = JSON.parse(fs.readFileSync(posFile, 'utf8'));
       if (Number.isFinite(raw.x) && Number.isFinite(raw.y)) state.pos = { x: raw.x, y: raw.y };
     } catch { /* default */ }
+  }
+  function savePosNow() {
+    if (state.posSaveTimer) { clearTimeout(state.posSaveTimer); state.posSaveTimer = null; }
+    try {
+      fs.mkdirSync(baseDir, { recursive: true });
+      fs.writeFileSync(posFile, JSON.stringify({ x: state.pos.x, y: state.pos.y }), 'utf8');
+    } catch { /* ignore */ }
   }
   function savePosSoon() {
     if (state.posSaveTimer) return;
@@ -104,6 +130,8 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
   }
 
   function clampPos(x, y) {
+    // 坐标全部使用 Electron DIP（与 screen.getCursorScreenPoint / workArea 同一坐标系），
+    // 跨不同缩放比例的显示器时由 Electron 负责换算，不混用渲染进程的 screenX/screenY。
     const pt = { x: Math.round(x + ICON_SIZE / 2), y: Math.round(y + ICON_SIZE / 2) };
     const disp = screen.getDisplayNearestPoint(pt);
     const wa = disp.workArea;
@@ -116,7 +144,9 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
   function setIconPos(x, y, persist = true) {
     const p = clampPos(x, y);
     state.pos = p;
-    if (state.iconWin && !state.iconWin.isDestroyed()) state.iconWin.setPosition(p.x, p.y);
+    if (state.iconWin && !state.iconWin.isDestroyed()) {
+      state.iconWin.setBounds({ x: p.x, y: p.y, width: ICON_SIZE, height: ICON_SIZE });
+    }
     if (state.panelWin && !state.panelWin.isDestroyed() && state.panelWin.isVisible()) positionPanel();
     if (persist) savePosSoon();
   }
@@ -124,26 +154,18 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
   function positionPanel() {
     if (!state.panelWin || !state.iconWin || state.panelWin.isDestroyed() || state.iconWin.isDestroyed()) return;
     const icon = state.iconWin.getBounds();
-    const disp = screen.getDisplayMatching(icon);
-    const wa = disp.workArea;
     const iconCx = icon.x + icon.width / 2;
     const iconCy = icon.y + icon.height / 2;
-    const rightHalf = iconCx > wa.x + wa.width / 2;
-    const lowerHalf = iconCy > wa.y + wa.height / 2;
-    // side = 尾巴在气泡的哪一边
-    const side = rightHalf ? 'right' : 'left';
-    let x = side === 'right' ? (icon.x - 4 - BUBBLE_W - PAD) : (icon.x + icon.width + 4 - PAD);
-    let y = lowerHalf ? (icon.y + icon.height + 10 - PAD - BUBBLE_H) : (icon.y - 10 - PAD);
-    x = Math.max(wa.x + 4, Math.min(x, wa.x + wa.width - PANEL_W - 4));
-    y = Math.max(wa.y + 4, Math.min(y, wa.y + wa.height - PANEL_H - 4));
-    let tail = iconCy - (y + PAD);
-    tail = Math.max(28, Math.min(BUBBLE_H - 28, Math.round(tail)));
-    state.side = side; state.tail = tail;
-    state.panelWin.setPosition(Math.round(x), Math.round(y));
-    sendToPanel('float:panel-side', { side, tail });
+    // 使用图标所在显示器（中心点）的 DIP 工作区；不同 DPI 下 Electron 自动换算
+    const disp = screen.getDisplayNearestPoint({ x: Math.round(iconCx), y: Math.round(iconCy) });
+    const p = computeFloatPanelPlacement({ icon, workArea: disp.workArea });
+    state.side = p.side; state.tail = p.tail;
+    state.panelWin.setBounds({ x: p.x, y: p.y, width: p.width, height: p.height });
+    sendToPanel('float:panel-side', { side: p.side, tail: p.tail });
   }
 
   function showPanel(tab = '', opts = {}) {
+    if (!state.enabled) return;
     if (!state.panelWin || state.panelWin.isDestroyed()) return;
     if (tab) state.tab = tab;
     if (opts.pin) state.pinned = true;
@@ -154,11 +176,75 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     sendToPanel('float:show-panel', { tab: state.tab, pinned: state.pinned });
   }
 
-  function hidePanel() {
+  function hidePanel(opts = {}) {
     if (state.hideTimer) { clearTimeout(state.hideTimer); state.hideTimer = null; }
-    if (state.tab === 'messages') markAllRead();
+    if (opts.markRead !== false && state.tab === 'messages') markAllRead();
     state.hoverPanel = false;
     if (state.panelWin && !state.panelWin.isDestroyed() && state.panelWin.isVisible()) state.panelWin.hide();
+  }
+
+  function showIcon() {
+    if (!state.enabled || smoke) return;
+    if (state.iconWin && !state.iconWin.isDestroyed()) {
+      try { state.iconWin.setBounds({ x: state.pos.x, y: state.pos.y, width: ICON_SIZE, height: ICON_SIZE }); } catch { /* ignore */ }
+      state.iconWin.showInactive();
+    }
+  }
+
+  /** 设置页 / 右键「隐藏悬浮窗」：隐藏图标与对话框，并记住状态。 */
+  function setEnabled(enabled) {
+    const on = Boolean(enabled);
+    if (state.enabled === on) { persistPrefs(); return; }
+    state.enabled = on;
+    persistPrefs();
+    if (!on) {
+      state.pinned = false; state.hoverIcon = false; state.hoverPanel = false; state.drag = null;
+      if (state.hideTimer) { clearTimeout(state.hideTimer); state.hideTimer = null; }
+      if (state.panelWin && !state.panelWin.isDestroyed() && state.panelWin.isVisible()) hidePanel({ markRead: false });
+      if (state.iconWin && !state.iconWin.isDestroyed()) state.iconWin.hide();
+    } else {
+      showIcon();
+    }
+    try { onEnabledChange?.(on); } catch { /* ignore */ }
+  }
+
+  /* ---------- 拖拽（主进程使用 DIP 光标坐标，跨显示器/不同 DPI 不跳变） ---------- */
+
+  function cursorPoint() {
+    try { return screen.getCursorScreenPoint(); } catch { return null; }
+  }
+  function dragStart() {
+    if (!state.enabled || !state.iconWin || state.iconWin.isDestroyed()) return;
+    const c = cursorPoint();
+    if (!c) return;
+    const b = state.iconWin.getBounds();
+    state.drag = { dx: c.x - b.x, dy: c.y - b.y, startX: c.x, startY: c.y, moved: false };
+  }
+  function dragMove() {
+    const d = state.drag;
+    if (!d) return;
+    const c = cursorPoint();
+    if (!c) return;
+    if (Math.abs(c.x - d.startX) + Math.abs(c.y - d.startY) > 3) d.moved = true;
+    if (d.moved) setIconPos(c.x - d.dx, c.y - d.dy);
+  }
+  function dragEnd() {
+    if (!state.drag) return false;
+    const moved = state.drag.moved;
+    state.drag = null;
+    if (moved) { setIconPos(state.pos.x, state.pos.y, false); savePosNow(); }
+    return moved;
+  }
+
+  function handleDisplayChange() {
+    try {
+      const p = clampPos(state.pos.x, state.pos.y);
+      state.pos = p;
+      if (state.iconWin && !state.iconWin.isDestroyed()) {
+        state.iconWin.setBounds({ x: p.x, y: p.y, width: ICON_SIZE, height: ICON_SIZE });
+      }
+      if (state.panelWin && !state.panelWin.isDestroyed() && state.panelWin.isVisible()) positionPanel();
+    } catch { /* ignore */ }
   }
 
   function scheduleHide() {
@@ -181,8 +267,8 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     if (state.messages.length > MAX_MESSAGES) state.messages = state.messages.slice(-MAX_MESSAGES);
     persistMessages();
     sendMessages();
-    // 新消息：自动弹出消息框，切到「消息」页并固定
-    showPanel('messages', { pin: true });
+    // 新消息：悬浮窗开启时自动弹出消息框，切到「消息」页并固定；隐藏状态下只累计未读
+    if (state.enabled) showPanel('messages', { pin: true });
     return m;
   }
 
@@ -231,6 +317,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
 
   function registerIpc() {
     ipcMain.on('float:hover', (_e, payload = {}) => {
+      if (!state.enabled) return;
       const hover = Boolean(payload.hover);
       if (payload.target === 'panel') {
         state.hoverPanel = hover;
@@ -243,6 +330,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       }
     });
     ipcMain.on('float:togglePin', () => {
+      if (!state.enabled) return;
       state.pinned = !state.pinned;
       if (state.pinned) showPanel();
       else if (!state.hoverIcon && !state.hoverPanel) { if (state.hideTimer) clearTimeout(state.hideTimer); state.hideTimer = setTimeout(hidePanel, 60); }
@@ -256,7 +344,12 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       const x = Number(payload.x); const y = Number(payload.y);
       if (Number.isFinite(x) && Number.isFinite(y)) setIconPos(x, y);
     });
+    ipcMain.on('float:dragStart', () => dragStart());
+    ipcMain.on('float:dragMove', () => dragMove());
+    ipcMain.on('float:dragEnd', () => dragEnd());
     ipcMain.handle('float:getPos', () => ({ ok: true, ...state.pos }));
+    ipcMain.handle('float:getEnabled', () => ({ ok: true, enabled: state.enabled }));
+    ipcMain.handle('float:setEnabled', (_e, enabled) => { setEnabled(Boolean(enabled)); return { ok: true, enabled: state.enabled }; });
     ipcMain.handle('float:getMessages', () => ({ ok: true, messages: state.messages, unread: unreadCount() }));
     ipcMain.on('float:setTab', (_e, tab) => {
       if (['download', 'messages', 'chat'].includes(tab)) state.tab = tab;
@@ -276,6 +369,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
 
   function createWindows() {
     loadMessages();
+    loadPrefs();
     loadPos();
     const wa = screen.getPrimaryDisplay().workArea;
     let p = clampPos(state.pos.x || (wa.x + wa.width - ICON_SIZE - 24), state.pos.y || (wa.y + wa.height - ICON_SIZE - 96));
@@ -293,7 +387,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     state.iconWin.once('ready-to-show', () => {
       state.iconReady = true;
       sendToIcon('float:unread', { count: unreadCount() });
-      if (!smoke && state.iconWin && !state.iconWin.isDestroyed()) state.iconWin.showInactive();
+      showIcon();
     });
     state.iconWin.on('closed', () => { state.iconWin = null; });
 
@@ -309,12 +403,20 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       state.panelReady = true;
       sendMessages();
       sendToPanel('float:panel-side', { side: state.side, tail: state.tail });
-      if (state.pendingShow || state.pinned) {
+      if ((state.pendingShow || state.pinned) && state.enabled) {
         state.pendingShow = false;
         showPanel(state.tab, { pin: state.pinned });
+      } else {
+        state.pendingShow = false;
       }
     });
     state.panelWin.on('closed', () => { state.panelWin = null; });
+    // 多显示器 / DPI 变化：重新钳制图标到最近的显示器工作区并重算气泡位置与尾巴
+    try {
+      screen.on('display-added', handleDisplayChange);
+      screen.on('display-removed', handleDisplayChange);
+      screen.on('display-metrics-changed', handleDisplayChange);
+    } catch { /* ignore */ }
     // 悬浮窗右键菜单：与托盘（最小化后）右键菜单同一份模板
     for (const win of [state.iconWin, state.panelWin]) {
       if (!win || typeof showWindowMenu !== 'function') continue;
@@ -340,6 +442,12 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     if (state.pollTimer) clearInterval(state.pollTimer);
     if (state.hideTimer) clearTimeout(state.hideTimer);
     if (state.posSaveTimer) clearTimeout(state.posSaveTimer);
+    state.drag = null;
+    try {
+      screen.removeListener('display-added', handleDisplayChange);
+      screen.removeListener('display-removed', handleDisplayChange);
+      screen.removeListener('display-metrics-changed', handleDisplayChange);
+    } catch { /* ignore */ }
     try { if (state.panelWin && !state.panelWin.isDestroyed()) state.panelWin.destroy(); } catch { /* ignore */ }
     try { if (state.iconWin && !state.iconWin.isDestroyed()) state.iconWin.destroy(); } catch { /* ignore */ }
   }
@@ -350,8 +458,9 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
 
   return {
     addMessage, addUpdates, addAppUpdate, markAllRead, showPanel, hidePanel,
+    setEnabled, isEnabled: () => state.enabled,
     send: sendToPanel, sendToIcon,
-    debugState: () => ({ pinned: state.pinned, tab: state.tab, side: state.side, panelVisible: Boolean(state.panelWin && state.panelWin.isVisible()), iconReady: state.iconReady, panelReady: state.panelReady, unread: unreadCount(), messages: state.messages.length, pos: state.pos }),
+    debugState: () => ({ enabled: state.enabled, pinned: state.pinned, tab: state.tab, side: state.side, tail: state.tail, panelVisible: Boolean(state.panelWin && state.panelWin.isVisible()), iconVisible: Boolean(state.iconWin && state.iconWin.isVisible()), iconReady: state.iconReady, panelReady: state.panelReady, unread: unreadCount(), messages: state.messages.length, pos: state.pos, dragging: Boolean(state.drag) }),
     state,
     destroy,
   };

@@ -73,6 +73,7 @@ function switchTab(tab) {
   // 切回这些页面时刷新数据（Agent / 其他入口改过订阅、点单、更新后能看到最新状态）
   if (tab === 'order') { refreshOrder(); refreshDownloadTasks(); switchOrderSub(orderSubTab, { noRefresh: true }); }
   if (tab === 'follow') { refreshUpdates(); refreshSubs(); }
+  if (tab === 'settings') refreshFloatEnabled();
 }
 document.querySelectorAll('#tabs .tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 if (api.onSwitchTab) {
@@ -1357,11 +1358,11 @@ async function doSearch() {
   setMsg('searchMsg', '搜索中…');
   try {
     const r = await api.sourcesSearch({
-      source: src,
+      source: src.id,
       keyword: q,
       filters,
       limit: Number($('searchLimit').value) || 20,
-      withHash: src === 'nyaa' && $('searchWithHash').checked,
+      withHash: src.id === 'nyaa' && $('searchWithHash').checked,
     });
     if (!r || !r.ok) { setMsg('searchMsg', (r && r.reason) || '搜索失败', true); return; }
     setMsg('searchMsg', '');
@@ -2492,6 +2493,44 @@ $('cfgDownloaderTestBtn').addEventListener('click', async () => {
   } catch (err) { setMsg('cfgDownloaderMsg', err && err.message ? err.message : String(err), true); }
 });
 
+/* ---- 悬浮窗开关（独立于配置保存，即时生效并持久化） ---- */
+
+async function refreshFloatEnabled() {
+  const cb = $('cfgFloatEnabled');
+  if (!cb || !api.floatGetEnabled) return;
+  try {
+    const r = await api.floatGetEnabled();
+    if (r && r.ok) cb.checked = Boolean(r.enabled);
+  } catch { /* ignore */ }
+}
+if ($('cfgFloatEnabled')) {
+  $('cfgFloatEnabled').addEventListener('change', async () => {
+    const cb = $('cfgFloatEnabled');
+    const want = cb.checked;
+    try {
+      const r = await api.floatSetEnabled(want);
+      if (r && r.ok) {
+        cb.checked = Boolean(r.enabled);
+        setMsg('cfgFloatMsg', r.enabled ? '已显示悬浮窗' : '已隐藏悬浮窗，可在设置里重新打开');
+      } else {
+        cb.checked = !want;
+        setMsg('cfgFloatMsg', (r && r.reason) || '切换失败', true);
+      }
+    } catch (err) {
+      cb.checked = !want;
+      setMsg('cfgFloatMsg', '切换失败：' + (err && err.message ? err.message : err), true);
+    }
+  });
+  if (api.onFloatEnabled) {
+    api.onFloatEnabled((d) => {
+      const cb = $('cfgFloatEnabled');
+      const on = Boolean(d && d.enabled);
+      if (cb) cb.checked = on;
+      setMsg('cfgFloatMsg', on ? '已显示悬浮窗' : '已隐藏悬浮窗，可在设置里重新打开');
+    });
+  }
+}
+
 /* ---- 自动检查提示 / 应用更新 / 媒体库运维 ---- */
 
 function updateAutoCheckInfo() {
@@ -2697,6 +2736,7 @@ api.onToolUpdateProgress((p) => {
     updateCoverBtn();
     updateBiliBtn();
     updateAutoCheckInfo();
+    refreshFloatEnabled();
     renderLibSelect();
     refreshSubs();
     refreshUpdates();

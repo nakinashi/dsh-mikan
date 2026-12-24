@@ -99,6 +99,11 @@ contextBridge.exposeInMainWorld('dshMikan', {
   floatOpenMain: (tab) => ipcRenderer.send('float:openMain', { tab: tab || 'follow' }),
   floatGetPos: () => ipcRenderer.invoke('float:getPos'),
   floatSetPos: (x, y) => ipcRenderer.send('float:setPos', { x, y }),
+  floatDragStart: () => ipcRenderer.send('float:dragStart'),
+  floatDragMove: () => ipcRenderer.send('float:dragMove'),
+  floatDragEnd: () => ipcRenderer.send('float:dragEnd'),
+  floatGetEnabled: () => ipcRenderer.invoke('float:getEnabled'),
+  floatSetEnabled: (enabled) => ipcRenderer.invoke('float:setEnabled', Boolean(enabled)),
   floatGetMessages: () => ipcRenderer.invoke('float:getMessages'),
   floatSetTab: (tab) => ipcRenderer.send('float:setTab', tab),
   floatMarkAllRead: () => ipcRenderer.send('float:markAllRead'),
@@ -122,6 +127,11 @@ contextBridge.exposeInMainWorld('dshMikan', {
     const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };
     ipcRenderer.on('float:unread', l);
     return () => ipcRenderer.removeListener('float:unread', l);
+  },
+  onFloatEnabled: (cb) => {
+    const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };
+    ipcRenderer.on('float:enabled', l);
+    return () => ipcRenderer.removeListener('float:enabled', l);
   },
 
   // 主进程推送：后台订阅检查完成 / 失败

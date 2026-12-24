@@ -368,16 +368,41 @@ export function createAria2Manager({ binPath, baseDir, fallbackDir = '' }) {
     return { running: Boolean(state.child && state.child.exitCode === null), version: state.version || '' };
   }
 
+  function waitForExit(child, timeoutMs) {
+    if (!child || child.exitCode !== null) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { child.removeListener('exit', onExit); } catch { /* ignore */ }
+        resolve(ok);
+      };
+      const onExit = () => finish(true);
+      child.once('exit', onExit);
+      const timer = setTimeout(() => finish(child.exitCode !== null), timeoutMs);
+      timer.unref?.();
+    });
+  }
+
+  /** 优雅退出：先保存 session，再 shutdown，等进程真正退出；超时才强制 kill。 */
   async function stop() {
-    if (state.child && state.port) {
+    const child = state.child;
+    if (!child) {
+      state.port = 0; state.secret = '';
+      return;
+    }
+    if (state.port && state.secret) {
       try { await rpc('aria2.saveSession', [], 2000); } catch { /* ignore */ }
       try { await rpc('aria2.shutdown', [], 1500); } catch { /* ignore */ }
-      await sleep(500);
     }
-    if (state.child) {
-      try { state.child.kill(); } catch { /* ignore */ }
-      state.child = null; state.port = 0; state.secret = '';
+    const exited = await waitForExit(child, 2000);
+    if (!exited) {
+      try { child.kill(); } catch { /* ignore */ }
+      await waitForExit(child, 600);
     }
+    if (state.child === child) { state.child = null; state.port = 0; state.secret = ''; }
   }
 
   function stopNow() {

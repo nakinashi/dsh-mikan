@@ -26,10 +26,11 @@ html, body {
   border: 2.5px solid #141414;
   transform: rotate(45deg);
   z-index: 0;
-  top: calc(12px + var(--tail, 60px) - 8px);
 }
-body[data-side="left"] .bubble-tail { left: 4px; }
-body[data-side="right"] .bubble-tail { right: 4px; }
+body[data-side="left"] .bubble-tail { left: 4px; top: calc(12px + var(--tail, 60px) - 8px); }
+body[data-side="right"] .bubble-tail { right: 4px; top: calc(12px + var(--tail, 60px) - 8px); }
+body[data-side="top"] .bubble-tail { top: 4px; left: calc(12px + var(--tail, 60px) - 8px); }
+body[data-side="bottom"] .bubble-tail { bottom: 4px; left: calc(12px + var(--tail, 60px) - 8px); }
 .bubble {
   position: relative;
   z-index: 1;

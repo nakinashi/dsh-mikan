@@ -220,19 +220,26 @@ export function createSourceRegistry(sources = []) {
     defaultBase: src.defaultBase || '',
   });
 
+  function resolveId(id) {
+    // 调用方可能误传源对象（{ id, label, ... }）：统一取出 id，避免 String(obj) 变成 [object Object]
+    if (id && typeof id === 'object') return String(id.id ?? '');
+    return String(id ?? '');
+  }
+
   return {
     /** 源列表（给界面/工具用；不含实现）。 */
     list: () => list.map(describe),
-    get: (id) => byId.get(String(id || '')) || null,
-    has: (id) => byId.has(String(id || '')),
+    get: (id) => byId.get(resolveId(id)) || null,
+    has: (id) => byId.has(resolveId(id)),
 
     /**
      * 按源 id 搜索。错误不会抛出，统一变成 { ok:false, reason }。
      * args: { keyword, filters, limit, ... }，透传给 adapter。
      */
     async search(id, args = {}) {
-      const src = byId.get(String(id || ''));
-      if (!src) return { ok: false, source: String(id || ''), reason: `未知源：${id}`, items: [], total: 0 };
+      const sid = resolveId(id);
+      const src = byId.get(sid);
+      if (!src) return { ok: false, source: sid, reason: `未知源：${sid || '（空）'}`, items: [], total: 0 };
       if (!src.search) return { ok: false, source: src.id, reason: `源 ${src.id} 不支持搜索`, items: [], total: 0 };
       try {
         const res = await src.search(args);

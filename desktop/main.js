@@ -44,6 +44,8 @@ let mainWindow = null;
 let dataDir = '';
 let tray = null;
 let isQuitting = false;
+let quitReady = false;
+let quitStopping = null;
 let hideHintShown = false;
 let checkTimer = null;
 let subCheckRunning = false;
@@ -307,7 +309,9 @@ function registerIpc() {
   handle('sources:list', async () => ({ ok: true, sources: service.sources.list() }));
 
   handle('sources:search', async (_event, payload = {}) => {
-    const src = String(payload.source || 'mikan');
+    const rawSource = payload.source;
+    const src = (rawSource && typeof rawSource === 'object') ? String(rawSource.id || '') : String(rawSource || 'mikan');
+    if (!src) return { ok: false, reason: '搜索源不能为空', items: [], total: 0 };
     const q = String(payload.keyword || '').trim();
     if (!q) return { ok: false, reason: '关键词不能为空', items: [], total: 0 };
     const filters = payload.filters && typeof payload.filters === 'object' ? payload.filters : {};
@@ -700,8 +704,12 @@ function registerIpc() {
   handle('app:updateInstall', async () => {
     if (!app.isPackaged) return { ok: false, reason: '开发模式不安装更新' };
     if (!appUpdateDownloaded) return { ok: false, reason: '还没有下载好更新' };
-    setImmediate(() => {
+    setImmediate(async () => {
       isQuitting = true;
+      // 自动更新安装器由 quitAndInstall 立即拉起：先优雅停掉 aria2c，避免 before-quit 延迟导致安装器与旧进程打架
+      try { await aria2?.stop?.(); } catch { /* ignore */ }
+      try { float?.destroy?.(); } catch { /* ignore */ }
+      quitReady = true;
       try { autoUpdater.quitAndInstall(); } catch (err) { console.error('[dsh-mikan] quitAndInstall failed:', err); }
     });
     return { ok: true };
@@ -956,15 +964,19 @@ async function runAppUpdateCheck(source = 'manual') {
   }
 }
 
-/** 托盘与悬浮窗共用的右键菜单（内容必须保持一致）。 */
-function appContextMenuTemplate() {
-  return [
+/** 托盘与悬浮窗共用的右键菜单；withHideFloat 只在悬浮窗上出现「隐藏悬浮窗」。 */
+function appContextMenuTemplate(withHideFloat = false) {
+  const items = [
     { label: '打开追番助手', click: () => showMainWindow() },
     { label: '检查订阅更新', click: () => { showMainWindow(); runSubscriptionCheck('tray'); } },
     { label: '检查应用更新', click: () => { showMainWindow(); runAppUpdateCheck('tray'); } },
     { type: 'separator' },
-    { label: '退出', click: () => { isQuitting = true; app.quit(); } },
   ];
+  if (withHideFloat) {
+    items.push({ label: '隐藏悬浮窗', click: () => { try { float?.setEnabled?.(false); } catch { /* ignore */ } } });
+  }
+  items.push({ label: '退出', click: () => { isQuitting = true; app.quit(); } });
+  return items;
 }
 
 function createTray() {
@@ -1041,8 +1053,9 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
     service,
     openMain: (tab) => openMainWithTab(tab),
     showWindowMenu: (win) => {
-      try { Menu.buildFromTemplate(appContextMenuTemplate()).popup({ window: win }); } catch { /* ignore */ }
+      try { Menu.buildFromTemplate(appContextMenuTemplate(true)).popup({ window: win }); } catch { /* ignore */ }
     },
+    onEnabledChange: (enabled) => { try { sendToWindow('float:enabled', { enabled: Boolean(enabled) }); } catch { /* ignore */ } },
   });
   if (SMOKE) {
     await new Promise((r) => setTimeout(r, 1200));
@@ -1288,8 +1301,73 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
         await new Promise((r) => setTimeout(r, 550));
         const hiddenAfterLeave = !float.state.panelWin.isVisible();
         float.hidePanel();
-        console.log('DSH_MIKAN_SMOKE_FLOATUI ' + JSON.stringify({ state: st1, panelInfo, iconInfo, dlInfo, chatInfo, unreadAfterClick, hiddenAfterHide, visibleOnHover, sideInfo, hiddenAfterLeave, stateAfter: float.debugState(), menuLabels: appContextMenuTemplate().map((i) => i.label || i.type), iconMenuListeners: float.state.iconWin.webContents.listenerCount('context-menu'), panelMenuListeners: float.state.panelWin.webContents.listenerCount('context-menu') }));
+        console.log('DSH_MIKAN_SMOKE_FLOATUI ' + JSON.stringify({ state: st1, panelInfo, iconInfo, dlInfo, chatInfo, unreadAfterClick, hiddenAfterHide, visibleOnHover, sideInfo, hiddenAfterLeave, stateAfter: float.debugState(), menuLabels: appContextMenuTemplate(true).map((i) => i.label || i.type), trayMenuLabels: appContextMenuTemplate().map((i) => i.label || i.type), iconMenuListeners: float.state.iconWin.webContents.listenerCount('context-menu'), panelMenuListeners: float.state.panelWin.webContents.listenerCount('context-menu') }));
       } catch (err) { console.error('[dsh-mikan] smoke extra(floatUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'floatPolishUi') {
+      try {
+        const fsmod = await import('node:fs');
+        const { screen } = await import('electron');
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        await sleep(800);
+        const readJson = (name, fallback) => { try { return JSON.parse(fsmod.readFileSync(path.join(BASE_DIR, name), 'utf8')); } catch { return fallback; } };
+        const st0 = float.debugState();
+        float.addMessage({ type: 'download', title: '下载完成', body: 'polish-A.mp4' });
+        await sleep(450);
+        const st1 = float.debugState();
+        float.setEnabled(false);
+        await sleep(400);
+        const st2 = float.debugState();
+        const prefs1 = readJson('float-prefs.json', null);
+        float.addMessage({ type: 'updates', title: '订阅更新', body: '隐藏状态下的消息不应弹出' });
+        await sleep(300);
+        const st3 = float.debugState();
+        float.setEnabled(true);
+        await sleep(350);
+        const st4 = float.debugState();
+        float.showPanel('messages');
+        await sleep(300);
+        const wa = screen.getPrimaryDisplay().workArea;
+        const corners = [];
+        for (const [name, x, y] of [['tl', wa.x + 8, wa.y + 8], ['tr', wa.x + wa.width - 72, wa.y + 8], ['bl', wa.x + 8, wa.y + wa.height - 72], ['br', wa.x + wa.width - 72, wa.y + wa.height - 72]]) {
+          float.state.iconWin.setBounds({ x, y, width: 64, height: 64 });
+          float.state.pos = { x, y };
+          float.showPanel('messages');
+          await sleep(130);
+          const ds = float.debugState();
+          corners.push({ name, side: ds.side, tail: ds.tail, panelBounds: float.state.panelWin.getBounds(), iconBounds: float.state.iconWin.getBounds() });
+        }
+        // 模拟拖拽：真实入口仍是图标渲染进程的 floatDragStart/Move/End → 主进程用 DIP 光标坐标移动并落盘
+        ipcMain.emit('float:dragStart');
+        await sleep(60);
+        const cp = screen.getCursorScreenPoint();
+        if (float.state.drag) {
+          float.state.drag.dx = cp.x - (wa.x + 300);
+          float.state.drag.dy = cp.y - (wa.y + 300);
+          float.state.drag.moved = true;
+          ipcMain.emit('float:dragMove');
+          await sleep(120);
+        }
+        ipcMain.emit('float:dragEnd');
+        await sleep(180);
+        const st5 = float.debugState();
+        const posFile = readJson('float-pos.json', null);
+        float.setEnabled(true);
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('#tabs .tab[data-tab="settings"]').click(); true`);
+        await sleep(500);
+        const ui = await mainWindow.webContents.executeJavaScript(`(() => { const cb=document.getElementById('cfgFloatEnabled'); return { checked: cb.checked, hasCard: Boolean(document.getElementById('cfgFloatMsg')), hint: document.getElementById('cfgFloatMsg').textContent }; })()`);
+        await mainWindow.webContents.executeJavaScript(`document.getElementById('cfgFloatEnabled').click(); true`);
+        await sleep(600);
+        const st6 = float.debugState();
+        const ui2 = await mainWindow.webContents.executeJavaScript(`({ checked: document.getElementById('cfgFloatEnabled').checked, msg: document.getElementById('cfgFloatMsg').textContent })`);
+        const prefs2 = readJson('float-prefs.json', null);
+        await mainWindow.webContents.executeJavaScript(`document.getElementById('cfgFloatEnabled').click(); true`);
+        await sleep(500);
+        const st7 = float.debugState();
+        const ui3 = await mainWindow.webContents.executeJavaScript(`({ checked: document.getElementById('cfgFloatEnabled').checked, msg: document.getElementById('cfgFloatMsg').textContent })`);
+        const prefs3 = readJson('float-prefs.json', null);
+        console.log('DSH_MIKAN_SMOKE_FLOATPOLISH ' + JSON.stringify({ st0, st1, st2, prefs1, st3, st4, corners, st5, posFile, ui, st6, ui2, prefs2, st7, ui3, prefs3 }));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(floatPolishUi) failed:', err?.message || err); }
     }
     if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'floatChatUi') {
       try {
@@ -1418,6 +1496,87 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
         console.log('DSH_MIKAN_SMOKE_SEARCHUI ' + JSON.stringify(r));
       } catch (err) { console.error('[dsh-mikan] smoke extra(searchUi) failed:', err?.message || err); }
     }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'searchCallUi') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          await sleep(300);
+          try { await window.dshMikan.statusOverview(true); } catch { /* ignore */ }
+          await sleep(400);
+          document.querySelector('#tabs .tab[data-tab="search"]').click();
+          await sleep(500);
+          let sel = document.getElementById('searchSource');
+          let waited0 = 0;
+          while (waited0 < 10000 && ![...sel.options].some((o) => o.value)) { await sleep(300); waited0 += 300; }
+          sel = document.getElementById('searchSource');
+          const ok = [...sel.options].find((o) => o.value);
+          const out = { picked: ok ? ok.value : '', options: [...sel.options].map((o) => o.textContent) };
+          if (!ok) return out;
+          sel.value = ok.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          document.getElementById('searchKeyword').value = '黑执事';
+          document.getElementById('searchBtn').click();
+          let waited = 0;
+          while (waited < 25000) {
+            await sleep(250); waited += 250;
+            const msg = document.getElementById('searchMsg').textContent || '';
+            const open = !document.getElementById('overlay').classList.contains('hidden');
+            if (open || (msg && msg !== '搜索中…')) break;
+          }
+          out.msg = document.getElementById('searchMsg').textContent || '';
+          out.overlayOpen = !document.getElementById('overlay').classList.contains('hidden');
+          out.overlayTitle = document.getElementById('overlayTitle').innerText || '';
+          out.overlayHead = (document.getElementById('overlayContent').innerText || '').slice(0, 200);
+          out.hasObjectObject = (document.body.innerText || '').includes('[object Object]');
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_SEARCHCALL ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(searchCallUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'aria2QuitSession') {
+      try {
+        const httpmod = await import('node:http');
+        const data = Buffer.alloc(8 * 1024 * 1024, 0x41);
+        const srv = httpmod.createServer((req, res) => {
+          const range = req.headers.range;
+          const m = /bytes=(\d+)-(\d*)/.exec(String(range || ''));
+          if (m) {
+            const start = Number(m[1]);
+            const end = m[2] ? Math.min(Number(m[2]), data.length - 1) : data.length - 1;
+            let pos = start;
+            res.writeHead(206, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Content-Length': end - start + 1 });
+            const pump = () => {
+              if (pos > end) { res.end(); return; }
+              const chunk = data.subarray(pos, Math.min(pos + 32768, end + 1));
+              pos += chunk.length;
+              if (res.write(chunk)) setTimeout(pump, 70); else res.once('drain', () => setTimeout(pump, 70));
+            };
+            pump();
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': data.length });
+            let pos = 0;
+            const pump = () => {
+              if (pos >= data.length) { res.end(); return; }
+              const chunk = data.subarray(pos, Math.min(pos + 32768, data.length));
+              pos += chunk.length;
+              if (res.write(chunk)) setTimeout(pump, 70); else res.once('drain', () => setTimeout(pump, 70));
+            };
+            pump();
+          }
+        });
+        await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+        const port = srv.address().port;
+        const dlDir = path.join(BASE_DIR, 'quitsession-dl');
+        await new Promise((r) => setTimeout(r, 250));
+        const client = await service.downloaderClient();
+        const res = await client.addMagnet(`http://127.0.0.1:${port}/slow.bin`, dlDir);
+        await new Promise((r) => setTimeout(r, 1500));
+        let tasks = [];
+        try { tasks = await client.listTasks(); } catch { /* ignore */ }
+        console.log('DSH_MIKAN_SMOKE_ARIA2QUIT ' + JSON.stringify({ add: res, sessionFile: path.join(BASE_DIR, 'aria2.session'), tasks: tasks.map((t) => ({ gid: t.gid, status: t.rawStatus, completed: t.completedLength, total: t.totalLength })) }));
+        srv.unref();
+      } catch (err) { console.error('[dsh-mikan] smoke extra(aria2QuitSession) failed:', err?.message || err); }
+    }
     if (process.env.DSH_MIKAN_SMOKE_SHOT) {
       try {
         const shotTab = process.env.DSH_MIKAN_SMOKE_SHOT_TAB;
@@ -1451,9 +1610,34 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   isQuitting = true;
-  try { float?.destroy?.(); } catch { /* ignore */ }
+  if (quitReady) return;
+  let engineRunning = false;
+  try { engineRunning = Boolean(aria2 && aria2.engineInfo && aria2.engineInfo().running); } catch { /* ignore */ }
+  if (!engineRunning) {
+    quitReady = true;
+    try { float?.destroy?.(); } catch { /* ignore */ }
+    return;
+  }
+  event.preventDefault();
+  if (quitStopping) return;
+  const finish = () => {
+    if (quitReady) return;
+    quitReady = true;
+    try { float?.destroy?.(); } catch { /* ignore */ }
+    try { app.quit(); } catch { /* ignore */ }
+  };
+  const safety = setTimeout(finish, 5000);
+  safety.unref?.();
+  quitStopping = Promise.resolve()
+    .then(() => aria2.stop())
+    .catch(() => {})
+    .then(() => { try { aria2?.stopNow?.(); } catch { /* ignore */ } })
+    .finally(() => { clearTimeout(safety); finish(); });
+});
+
+app.on('will-quit', () => {
   try { aria2?.stopNow?.(); } catch { /* ignore */ }
 });
 

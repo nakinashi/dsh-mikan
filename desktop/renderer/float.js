@@ -69,7 +69,8 @@
   }
 
   function applySide(d) {
-    const side = d && d.side === 'right' ? 'right' : 'left';
+    const s = d && d.side;
+    const side = (s === 'right' || s === 'top' || s === 'bottom') ? s : 'left';
     document.body.dataset.side = side;
     document.documentElement.style.setProperty('--tail', (Number(d && d.tail) || 60) + 'px');
   }

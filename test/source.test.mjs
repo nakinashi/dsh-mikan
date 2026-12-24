@@ -102,6 +102,15 @@ test('registry：list / search / 未知源 / 抛错兜底', async () => {
   const bad = await reg.search('b', { keyword: 'x' });
   assert.equal(bad.ok, false);
   assert.match(bad.reason, /搜索失败/);
+  // 兼容误传源对象：按 id 解析，报错也不能出现 [object Object]
+  assert.equal(reg.get({ id: 'a' }).id, 'a');
+  assert.equal(reg.has({ id: 'a' }), true);
+  const okObj = await reg.search({ id: 'a' }, { keyword: 'x' });
+  assert.equal(okObj.ok, true);
+  assert.equal(okObj.source, 'a');
+  const missingObj = await reg.search({ nope: true }, { keyword: 'x' });
+  assert.equal(missingObj.ok, false);
+  assert.doesNotMatch(missingObj.reason, /\[object Object\]/);
 });
 
 test('matchesFansub：标题或发布者包含即可，大小写不敏感', () => {

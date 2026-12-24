@@ -1,6 +1,6 @@
 # 追番助手（dsh-mikan 桌面端）
 
-「追番助手」是独立的 Electron 桌面端（0.4.2 起内置自备 API Key 的 Agent，以及内置 aria2c 下载器和悬浮窗）。逻辑复用仓库根目录的 `core/`（`core/service.js` 的 `createService`），桌面端负责窗口、IPC 和自己的界面。
+「追番助手」是独立的 Electron 桌面端（0.4.2 起内置自备 API Key 的 Agent、内置 aria2c 下载器和悬浮窗；0.4.3-beta.1 做悬浮窗/退出等打磨）。逻辑复用仓库根目录的 `core/`（`core/service.js` 的 `createService`），桌面端负责窗口、IPC 和自己的界面。
 
 ## 开发运行
 
@@ -10,13 +10,13 @@ npm install
 npm start
 ```
 
-## 现状（0.4.2）
+## 现状（0.4.3-beta.1）
 
-- **悬浮窗**（mikan 图标占位）：悬停展开漫画对话框（底栏：内置下载 / 消息 / 对话），单击固定、双击打开主窗口；新消息自动弹出；任务进度、下载完成 / 订阅更新 / 应用更新消息与迷你 Agent 对话都在这里
+- **悬浮窗**（mikan 图标占位）：悬停展开漫画对话框（底栏：内置下载 / 消息 / 对话），单击固定、双击打开主窗口；新消息自动弹出；任务进度、下载完成 / 订阅更新 / 应用更新消息与迷你 Agent 对话都在这里。右键「隐藏悬浮窗」、设置页开关；多显示器 / 不同 DPI 下自动选气泡方向与尾巴，拖拽位置持久化
 
-- **内置 aria2c 下载器**（在「点单下载」页合并显示任务列表：进度 / 速度 / 暂停 / 继续 / 打开目录 / 移除）；设置里可切换内置 aria2c / BitComet / qBittorrent
+- **内置 aria2c 下载器**（「点单下载」页可切「任务点单 / 下载」子页签；下载页显示进度 / 速度 / 暂停 / 继续 / 打开目录 / 移除；错误码中文化；退出前优雅保存 aria2.session）；设置里可切换内置 aria2c / BitComet / qBittorrent
 
-八个选项卡（和插件的功能对齐，不带 AI）：
+九个页面（含自备 API Key 的 Agent）：
 
 - **追番**：订阅以 7 列**周表**（周一~周日）展示，点卡片进番剧弹层；「静默」的订阅收在下方列表（可恢复 / 取消订阅）；「当季浏览 / 往季浏览」打开**弹层窗口**，面包屑逐级下钻：季度 → 番剧 → 字幕组作品（「返回上一级」/点面包屑可回退），在弹层里订阅、查看作品、直接下载或按语言批量下载；「检查更新」看新集，一键标为已读（我知道了）
 - **搜索**：7 个源（蜜柑 / nyaa / Anime Garden / Bangumi Moe / dmhy / ACG.RIP / AniBT）动态筛选项；点「搜索」后结果在**弹层窗口**里显示（可「显示更多」/「显示全部」），每条可「复制磁链」「加入点单」；nyaa 可选取 hash
@@ -27,11 +27,11 @@ npm start
 - **B 站缓存**：填缓存目录 → 扫描 m4s 音视频对 → 合回 MP4（每批 20 个）
 - **设置**：下载器（BitComet / qBittorrent 地址与账号、下载目录）、代理与各源镜像、检查间隔、命名语言、mkvmerge / ffmpeg 路径；可检测下载器；「工具路径」里可「检查工具更新」并在线更新内置 FFmpeg（gyan.dev essentials）/ MKVToolNix（官方 Windows 便携包）：查最新版 → 下载 → SHA-256 校验 → 7za 解压 → 替换 `resources\bin`（7za.exe 只带 win/x64 一份，随 `resources\bin` 分发；构建时从 devDependency `7zip-bin` 取）
 
-状态显示：**追番 / 搜索 / 点单** 顶部显示连接模式（直连 / 代理）、下载器状态、各源连接状态（7 个源 ✓/✗，悬浮看失败原因，可「刷新状态」）；**字幕压制 / 封面压制 / B 站缓存** 顶部显示内置 MKVToolNix、ffmpeg 的状态。
+状态显示：**追番 / 搜索** 页顶部显示连接模式（直连 / 代理）、下载器状态、各源连接状态（7 个搜索源 ✓/✗，悬浮看失败原因，可「刷新状态」）；**字幕压制 / 封面压制 / B 站缓存** 顶部显示内置 MKVToolNix、ffmpeg 的状态。
 
-工具与内置：`resources/bin/`（ffmpeg 9.1 essentials、mkvmerge / mkvpropedit v98.0），检测顺序「设置路径 → 内置 → PATH → 常见位置」；二进制不进 git，许可证在 `resources/licenses/`。
+工具与内置：`resources/bin/`（ffmpeg 9.1 essentials、mkvmerge / mkvpropedit v98.0、aria2c 1.37.0），检测顺序「设置路径 → 内置 → PATH → 常见位置」；二进制不进 git，许可证在 `resources/licenses/`。
 
-后台与自动更新：按 `checkIntervalMinutes`（最少 5 分钟）后台定时检查订阅；关闭窗口隐藏到系统托盘（托盘菜单：打开 / 检查订阅更新 / 检查应用更新 / 退出），有更新发系统通知；「设置 → 应用更新」支持 electron-updater 自动更新（仅 NSIS 安装版，依赖 GitHub Release 的 latest.yml）。
+后台与自动更新：按 `checkIntervalMinutes`（最少 5 分钟）后台定时检查订阅；关闭窗口隐藏到系统托盘（托盘菜单：打开 / 检查订阅更新 / 检查应用更新 / 退出），有更新发系统通知；「设置 → 应用更新」支持 electron-updater 自动更新（仅 NSIS 安装版，依赖 GitHub Release 的 latest.yml；更新包缓存在 `%LOCALAPPDATA%\dsh-mikan-desktop-updater`，只保留当前一份 installer.exe）。
 
 数据目录：Electron `userData\data`（`config.json` 里存配置，和 DSH 插件的数据互不干扰）
 

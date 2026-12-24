@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
           '点「刷新」按钮会立即重新探测环境；点「检查更新」立即抓一次 RSS，不用等后台周期。',
         ]],
         ['桌面端 · 追番助手', [
-          '同一套核心还有一个不带 AI 的独立桌面端「追番助手」：左侧栏 8 个页面（追番 / 搜索 / 点单 / 媒体库 / 字幕压制 / 封面压制 / B 站缓存 / 设置）。',
+          '同一套核心还有一个独立桌面端「追番助手」：左侧栏 9 个页面（追番 / 搜索 / Agent / 点单 / 媒体库 / 字幕压制 / 封面压制 / B 站缓存 / 设置）；0.4.2 起带 Agent（自备 API Key 的 AI 对话）。',
           '桌面端内置 ffmpeg 与 MKVToolNix（mkvmerge / mkvpropedit），无需另装；「设置 → 工具路径」里可「检查工具更新」并在线更新内置工具。',
           '桌面端的追番同样用 7 列周表 + 弹层浏览（面包屑逐级：季度 → 番剧 → 字幕组作品）；搜索与点单也是弹层显示结果。',
           '关闭窗口会隐藏到系统托盘，后台按间隔检查订阅，有更新会发系统通知；「设置 → 应用更新」支持自动更新（仅安装版）。',
@@ -2540,6 +2540,54 @@ window.__ModuleLoader__.load({
             `季表：${indexInfo.cat.series || 0} 部 / ${indexInfo.cat.seasons || 0} 季`,
             h('br'),
             `名称库：${indexInfo.names.entries || 0} 条${indexInfo.names.updatedAt ? `（更新于 ${String(indexInfo.names.updatedAt).slice(0, 10)}）` : '（未构建）'}`) : null,
+
+          h('div', { style: { fontWeight: 600, fontSize: 13, margin: '16px 0 8px' } }, '订阅与镜像（配置导出 / 导入）'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+            h('button', {
+              onClick: async () => {
+                try {
+                  const r = await getJson('/export-config');
+                  if (!r || !r.ok || !r.bundle) throw new Error((r && r.reason) || '导出失败');
+                  const text = JSON.stringify(r.bundle, null, 2);
+                  const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  const d = new Date();
+                  const p = (n) => String(n).padStart(2, '0');
+                  a.href = url;
+                  a.download = `dsh-mikan-config-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 3000);
+                  setNotice(`已导出配置：${(r.bundle.subscriptions || []).length} 个订阅、${Object.keys(r.bundle.mirrors || {}).length} 项镜像`);
+                } catch (e) { setNotice('导出失败：' + e.message); }
+              },
+            }, '导出配置'),
+            h('button', {
+              onClick: () => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = '.json,application/json';
+                input.onchange = async () => {
+                  const f = input.files && input.files[0];
+                  if (!f) return;
+                  setBusy('settings');
+                  try {
+                    const text = await f.text();
+                    let bundle;
+                    try { bundle = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw new Error('不是合法的 JSON 文件'); }
+                    const r = await postJson('/import-config', { bundle });
+                    if (!r || !r.ok) throw new Error((r && r.reason) || '导入失败');
+                    await load();
+                    setNotice(`导入完成：新增订阅 ${r.subscriptions?.added || 0}、合并 ${r.subscriptions?.merged || 0}、应用镜像设置 ${r.mirrors?.applied || 0} 项`);
+                  } catch (e) { setNotice('导入失败：' + e.message); } finally { setBusy(''); }
+                };
+                input.click();
+              },
+            }, '导入配置')),
+          h('div', { style: { ...muted, marginTop: 6, lineHeight: 1.7 } },
+            '导出 / 导入订阅信息（番剧、字幕组、已看进度、静默状态）与镜像信息（代理 + 各源镜像）；不包含密码与 Key。导入为合并：已有订阅保留、同一字幕组水位取较大值，镜像按文件覆盖（空 = 自动 / 直连）。与桌面端的配置文件互通。'),
 
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: 18 } },
             h('button', { onClick: () => setDialog({ type: 'manual' }) }, '用户手册')),

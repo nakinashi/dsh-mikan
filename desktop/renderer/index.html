@@ -21,7 +21,8 @@
       <nav class="tabs" id="tabs">
         <button class="tab active" data-tab="follow" type="button">追番</button>
         <button class="tab" data-tab="search" type="button">搜索</button>
-        <button class="tab" data-tab="order" type="button">点单</button>
+        <button class="tab" data-tab="agent" type="button">Agent</button>
+        <button class="tab" data-tab="order" type="button">点单下载</button>
         <button class="tab" data-tab="library" type="button">媒体库</button>
         <button class="tab" data-tab="mux" type="button">字幕压制</button>
         <button class="tab" data-tab="cover" type="button">封面压制</button>
@@ -97,21 +98,76 @@
       </section>
     </div>
 
+    <!-- ============ Agent ============ -->
+    <div id="tab-agent" class="tabpane hidden">
+      <section class="card agent-head">
+        <div class="row">
+          <h2 class="h2">Agent</h2>
+          <select id="agentConvSelect" class="input agent-conv-select" title="对话历史"></select>
+          <button id="agentNewBtn" class="btn small" type="button">新对话</button>
+          <button id="agentDeleteBtn" class="btn ghost small" type="button">删除</button>
+          <span class="spacer"></span>
+          <span id="agentModelLabel" class="pair-meta agent-model-label">未配置模型</span>
+          <button id="agentSettingsBtn" class="btn small" type="button">模型设置</button>
+        </div>
+        <p class="hint">对话由你自己填写的 API 驱动（支持 OpenAI 兼容的 DeepSeek / 豆包 / Kimi / 千问 / GPT / Gemini 等）；只读查询自动执行，任何写操作都会先弹出确认，由你点「允许」后才会执行。</p>
+      </section>
+      <section class="card agent-chat" id="agentChat">
+        <div id="agentMessages" class="agent-messages"></div>
+      </section>
+      <section class="card agent-compose">
+        <textarea id="agentInput" class="input agent-input" rows="2" placeholder="给 Agent 发消息…（Enter 发送，Shift+Enter 换行）" spellcheck="false"></textarea>
+        <div class="row agent-compose-bar">
+          <span id="agentNotice" class="msg inline-msg"></span>
+          <span class="spacer"></span>
+          <button id="agentStopBtn" class="btn small hidden" type="button">停止生成</button>
+          <button id="agentSendBtn" class="btn primary small" type="button">发送</button>
+        </div>
+      </section>
+    </div>
+
     <!-- ============ 点单 ============ -->
     <div id="tab-order" class="tabpane hidden">
-      <section class="card">
+      <section class="card order-subhead">
         <div class="row">
-          <h2 class="h2">点单</h2>
-          <span id="orderMsg" class="msg"></span>
+          <h2 class="h2">点单下载</h2>
+          <div class="subtabs" id="orderSubtabs" role="tablist">
+            <button class="subtab active" data-sub="order" type="button">点单<span id="orderCountBadge" class="subcount">0</span></button>
+            <button class="subtab" data-sub="download" type="button">下载<span id="dlCountBadge" class="subcount hidden">0</span></button>
+          </div>
           <span class="spacer"></span>
-          <button id="orderRefreshBtn" class="btn ghost" type="button">刷新</button>
-          <button id="orderConfirmBtn" class="btn primary" type="button">确认下载</button>
-          <button id="orderClearBtn" class="btn ghost" type="button">清空</button>
+          <span id="orderSubMeta" class="pair-meta"></span>
         </div>
-        <p class="hint">搜索里点「加入点单」的资源会到这里；点「确认下载」才会真正交给下载器（设置里选 BitComet / qBittorrent）。</p>
-        <div id="orderList" class="results"></div>
-        <div id="orderLog" class="results log"></div>
       </section>
+      <div id="orderSubOrder" class="order-subpage">
+        <section class="card">
+          <div class="row">
+            <h2 class="h2">任务点单</h2>
+            <span id="orderMsg" class="msg"></span>
+            <span class="spacer"></span>
+            <button id="orderRefreshBtn" class="btn ghost" type="button">刷新</button>
+            <button id="orderConfirmBtn" class="btn primary" type="button">确认下载</button>
+            <button id="orderClearBtn" class="btn ghost" type="button">清空</button>
+          </div>
+          <p class="hint">搜索里点「加入点单」的资源会到这里；点「确认下载」才会真正交给下载器（设置里可选内置 aria2c / BitComet / qBittorrent）。确认后（内置 aria2c 时）会自动切到「下载」页显示进度。</p>
+          <div id="orderList" class="results"></div>
+          <div id="orderLog" class="results log"></div>
+        </section>
+      </div>
+      <div id="orderSubDownload" class="order-subpage hidden">
+        <section class="card">
+          <div class="row">
+            <h2 class="h2">内置下载任务（aria2c）</h2>
+            <span id="dlEngineChip" class="chip">未检测</span>
+            <span id="dlTaskSummary" class="pair-meta"></span>
+            <span class="spacer"></span>
+            <button id="dlTaskRefreshBtn" class="btn ghost small" type="button">刷新任务</button>
+          </div>
+          <div id="dlTaskMsg" class="msg msg-line"></div>
+          <div id="dlTaskList" class="dl-tasks"></div>
+          <p class="hint" id="dlTaskHint">当前使用内置 aria2c 下载器时，任务会显示在这里，并实时更新进度；可暂停 / 继续 / 移除（不会删除已下载的文件）/ 打开目录。切换到 BitComet / qBittorrent 时请到对应下载器查看任务。</p>
+        </section>
+      </div>
     </div>
 
     <!-- ============ 媒体库 ============ -->
@@ -276,12 +332,14 @@
         <div class="row">
           <label class="lbl" for="cfgDownloader">当前下载器</label>
           <select id="cfgDownloader" class="input">
+            <option value="builtin">内置（aria2c）</option>
             <option value="bitcomet">BitComet</option>
             <option value="qbittorrent">qBittorrent</option>
           </select>
           <button id="cfgDownloaderTestBtn" class="btn ghost" type="button">检测下载器</button>
           <span id="cfgDownloaderMsg" class="msg"></span>
         </div>
+        <p class="hint">内置 aria2c 随安装包附带，无需额外安装或配置；下载任务与进度在「点单下载」页查看。BitComet / qBittorrent 需要自行运行并开启 WebUI。</p>
         <div class="grid2">
           <label class="field"><span class="lbl">下载目录（savePath）</span><input id="cfgSavePath" class="input"></label>
           <label class="field"><span class="lbl">检查间隔（分钟）</span><input id="cfgCheckInterval" class="input" type="number" min="5"></label>
@@ -320,6 +378,15 @@
           <span id="cfgToolUpdateMsg" class="msg inline-msg"></span>
         </div>
         <div id="cfgToolUpdateInfo" class="results"></div>
+      </section>
+      <section class="card">
+        <h2 class="h2">配置导出 / 导入（订阅 + 镜像）</h2>
+        <p class="hint" style="margin-top:0">导出 / 导入订阅信息（番剧、字幕组、已看进度、静默状态、别名）与镜像信息（代理与 8 个源镜像）；<b>不包含</b>下载器密码、API Key、下载目录等敏感信息。导入为合并：已有订阅保留，同一个字幕组的水位取较大值，新订阅 / 新字幕组追加；镜像信息按文件覆盖（空 = 自动 / 直连）。配置文件与插件端互通。</p>
+        <div class="action-bar">
+          <button id="cfgExportBtn" class="btn" type="button">导出配置</button>
+          <button id="cfgImportBtn" class="btn" type="button">导入配置</button>
+          <span id="cfgBackupMsg" class="msg inline-msg"></span>
+        </div>
       </section>
       <section class="card">
         <div class="row">

@@ -120,7 +120,13 @@ function findCurl() {
   return 'curl.exe';
 }
 
-function resolve7za() {
+function resolve7za(bundledDir) {
+  // 打包后 7za.exe 随 resources/bin 一起分发（只带 win/x64 一份）
+  if (bundledDir) {
+    const local = path.join(bundledDir, '7za.exe');
+    if (fs.existsSync(local)) return local;
+  }
+  // 开发态没有放进 resources/bin 时用 devDependency 7zip-bin 里的
   const require = createRequire(import.meta.url);
   const p = require.resolve('7zip-bin/win/x64/7za.exe');
   if (p.includes('app.asar')) {
@@ -175,9 +181,9 @@ function walkFiles(root, predicate, out = []) {
   return out;
 }
 
-async function extract7z(archive, destDir) {
+async function extract7z(archive, destDir, bundledDir) {
   fs.mkdirSync(destDir, { recursive: true });
-  const r = await runCommand(resolve7za(), ['x', archive, `-o${destDir}`, '-y', '-bso0', '-bsp0']);
+  const r = await runCommand(resolve7za(bundledDir), ['x', archive, `-o${destDir}`, '-y', '-bso0', '-bsp0']);
   if (r.code !== 0) {
     throw new Error('解压失败：' + String(r.stderr || r.stdout || ('7za exit ' + r.code)).replace(/\s+/g, ' ').trim().slice(-200));
   }
@@ -233,7 +239,7 @@ async function updateFfmpeg({ proxy, bundledDir, work, report }) {
 
   report({ phase: 'extract', latest });
   const extractDir = path.join(work, 'extract');
-  await extract7z(zipPath, extractDir);
+  await extract7z(zipPath, extractDir, bundledDir);
 
   const exe = walkFiles(extractDir, (f) => /^ffmpeg\.exe$/i.test(path.basename(f)))[0];
   if (!exe) throw new Error('压缩包里没找到 ffmpeg.exe');
@@ -270,7 +276,7 @@ async function updateMkvtoolnix({ proxy, bundledDir, work, report }) {
 
   report({ phase: 'extract', latest });
   const extractDir = path.join(work, 'extract');
-  await extract7z(archive, extractDir);
+  await extract7z(archive, extractDir, bundledDir);
 
   const want = ['mkvmerge.exe', 'mkvpropedit.exe'];
   const found = {};

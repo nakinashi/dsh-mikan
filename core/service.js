@@ -53,7 +53,7 @@ function normalizeConfigBases(cfg) {
 }
 
 export function createService(options = {}) {
-  const { logger, version = '' } = options;
+  const { logger, version = '', builtinDownloader = null, defaultConfig = null } = options;
   /** 内置工具目录（桌面端的 resources/bin）；插件不传，按原逻辑走 PATH / 常见位置。 */
   const bundledDir = options.bundledDir || '';
   if (options.dataDir) store.setDataDir(options.dataDir);
@@ -65,9 +65,9 @@ export function createService(options = {}) {
   async function loadConfig() {
     try {
       const raw = await fs.readFile(configPath(), 'utf8');
-      return normalizeConfigBases({ ...DEFAULT_CONFIG, ...JSON.parse(raw) });
+      return normalizeConfigBases({ ...DEFAULT_CONFIG, ...(defaultConfig || {}), ...JSON.parse(raw) });
     } catch {
-      return { ...DEFAULT_CONFIG };
+      return { ...DEFAULT_CONFIG, ...(defaultConfig || {}) };
     }
   }
 
@@ -199,10 +199,19 @@ export function createService(options = {}) {
     });
   }
 
-  /** Resolve the configured downloader: BitComet or qBittorrent. */
+  /** Resolve the configured downloader: 内置 aria2c（仅桌面端注入）/ BitComet / qBittorrent. */
   async function downloaderClient() {
     const cfg = await loadConfig();
-    if (String(cfg.downloader || 'bitcomet').toLowerCase() === 'qbittorrent') {
+    const kind = String(cfg.downloader || 'bitcomet').toLowerCase();
+    if (kind === 'builtin') {
+      if (builtinDownloader) return builtinDownloader;
+      return {
+        async checkAuth() { return { ok: false, reason: '内置 aria2c 下载器仅在桌面端可用' }; },
+        async addMagnet() { return { ok: false, message: '内置 aria2c 下载器仅在桌面端可用' }; },
+        async remove() { return { ok: false, message: '内置 aria2c 下载器仅在桌面端可用' }; },
+      };
+    }
+    if (kind === 'qbittorrent') {
       return createQbittorrentClient({
         base: cfg.qbittorrentBase || 'http://127.0.0.1:8080',
         user: cfg.qbittorrentUser || '',
@@ -223,7 +232,7 @@ export function createService(options = {}) {
       const auth = await client.checkAuth();
       return {
         type,
-        base: type === 'qbittorrent' ? (cfg.qbittorrentBase || 'http://127.0.0.1:8080') : cfg.bitcometBase,
+        base: type === 'qbittorrent' ? (cfg.qbittorrentBase || 'http://127.0.0.1:8080') : (type === 'builtin' ? 'aria2c（内置）' : cfg.bitcometBase),
         ok: auth.ok,
         version: auth.version || '',
         reason: auth.reason || '',
@@ -296,9 +305,126 @@ export function createService(options = {}) {
     return { subscriptions: subs.length, updates: stillFresh };
   }
 
+  /* ---------------- 配置导出 / 导入（订阅 + 镜像） ---------------- */
+
+  const MIRROR_KEYS = ['proxy', ...BASE_KEYS];
+
+  async function exportConfig() {
+    const cfg = await loadConfig();
+    const subscriptions = await store.listSubscriptions();
+    const mirrors = {};
+    for (const key of MIRROR_KEYS) mirrors[key] = typeof cfg[key] === 'string' ? cfg[key] : '';
+    return {
+      format: 'dsh-mikan-config',
+      formatVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appVersion: version || '',
+      mirrors,
+      subscriptions: JSON.parse(JSON.stringify(subscriptions || [])),
+    };
+  }
+
+  function importNum(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /**
+   * 导入导出的配置（订阅 + 镜像）。
+   * - 订阅：合并（不删本地已有；同一字幕组的水位取较大值；新订阅 / 新字幕组追加；别名取并集）
+   * - 镜像：文件里出现的字段按文件覆盖（空串 = 自动 / 直连），只认镜像与代理字段，不碰密码 / Key / 路径
+   */
+  async function importConfig(input) {
+    let bundle = input;
+    if (typeof bundle === 'string') {
+      try { bundle = JSON.parse(bundle.replace(/^\uFEFF/, '')); } catch { return { ok: false, reason: '配置文件不是合法的 JSON' }; }
+    }
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) return { ok: false, reason: '配置文件格式不正确' };
+    const subsIn = Array.isArray(bundle.subscriptions) ? bundle.subscriptions : null;
+    const mirrorsIn = (bundle.mirrors && typeof bundle.mirrors === 'object' && !Array.isArray(bundle.mirrors)) ? bundle.mirrors : null;
+    if (!subsIn && !mirrorsIn) return { ok: false, reason: '配置文件里没有订阅信息或镜像信息（不是追番助手导出的配置？）' };
+
+    const summary = {
+      ok: true,
+      subscriptions: { valid: 0, added: 0, merged: 0, addedGroups: 0, mergedGroups: 0, skipped: 0 },
+      mirrors: { applied: 0, keys: [] },
+    };
+
+    if (subsIn) {
+      const existing = await store.listSubscriptions();
+      const findSub = (bi, title) => existing.find((s) => (bi && String(s.bangumiId) === String(bi)) || (title && s.title === title));
+      for (const raw of subsIn) {
+        if (!raw || typeof raw !== 'object') { summary.subscriptions.skipped += 1; continue; }
+        const bangumiId = String(raw.bangumiId || '').trim();
+        const title = String(raw.title || '').trim();
+        if (!bangumiId && !title) { summary.subscriptions.skipped += 1; continue; }
+        const rawGroups = Array.isArray(raw.subgroups) ? raw.subgroups : [];
+        const groups = rawGroups.filter((g) => g && typeof g === 'object' && (String(g.subgroupId || '').trim() || String(g.name || '').trim()));
+        if (groups.length === 0) { summary.subscriptions.skipped += 1; continue; }
+        const subBefore = findSub(bangumiId, title);
+        const isNewSub = !subBefore;
+        let lastSub = null;
+        for (const g of groups) {
+          const sgId = String(g.subgroupId || '').trim();
+          const gName = String(g.name || '').trim();
+          const hadGroup = Boolean(subBefore && (subBefore.subgroups || []).some((x) => (sgId && String(x.subgroupId) === sgId) || (gName && x.name === gName)));
+          const sub = await store.upsertSubgroup({
+            bangumiId, title,
+            season: typeof raw.season === 'string' ? raw.season : '',
+            weekday: typeof raw.weekday === 'string' ? raw.weekday : '',
+            subgroupId: sgId, name: gName,
+            lastSeen: importNum(g.lastSeen),
+            peakEpisode: importNum(raw.peakEpisode),
+          });
+          lastSub = sub;
+          if (hadGroup) summary.subscriptions.mergedGroups += 1; else summary.subscriptions.addedGroups += 1;
+        }
+        if (lastSub) {
+          const patch = {};
+          if (Array.isArray(raw.aliases)) {
+            const mergedAliases = [...new Set([...(lastSub.aliases || []), ...raw.aliases.filter((a) => typeof a === 'string' && a.trim()).map((a) => a.trim())])];
+            if (mergedAliases.length !== (lastSub.aliases || []).length) patch.aliases = mergedAliases;
+          }
+          if (raw.status === 'silent' || raw.status === 'active') patch.status = raw.status;
+          if (typeof raw.startDate === 'string' && raw.startDate) patch.startDate = raw.startDate;
+          if (typeof raw.airDate === 'string' && raw.airDate) patch.airDate = raw.airDate;
+          if (typeof raw.peakUpdatedAt === 'string' && raw.peakUpdatedAt) patch.peakUpdatedAt = raw.peakUpdatedAt;
+          if (Object.keys(patch).length > 0) lastSub = (await store.updateSubscription(lastSub.id, patch)) || lastSub;
+          if (isNewSub) {
+            summary.subscriptions.added += 1;
+            existing.push(lastSub);
+          } else {
+            summary.subscriptions.merged += 1;
+          }
+          const idx = existing.findIndex((s) => s.id === lastSub.id);
+          if (idx >= 0) existing[idx] = lastSub;
+          summary.subscriptions.valid += 1;
+        }
+      }
+    }
+
+    if (mirrorsIn) {
+      const patch = {};
+      for (const key of MIRROR_KEYS) {
+        if (typeof mirrorsIn[key] === 'string') {
+          patch[key] = mirrorsIn[key].trim();
+          summary.mirrors.keys.push(key);
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        await saveConfig(patch);
+        resetEnv();
+        summary.mirrors.applied = Object.keys(patch).length;
+      }
+    }
+    summary.totalSubscriptions = (await store.listSubscriptions()).length;
+    return summary;
+  }
+
   return {
     version,
     store,
+    exportConfig, importConfig,
     detectEnv, getEnv, loadConfig, saveConfig, resetEnv, downloaderInfo, downloaderClient,
     mikanClient,
     seasonList, bangumiInfo, works, subscribeGroup, searchReleases, buildCatalog,

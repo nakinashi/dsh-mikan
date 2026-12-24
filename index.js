@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createService } from './core/service.js';
 import { registerTools } from './tools/register.js';
+import { createPreExecuteGate } from './tools/guard.js';
 import { createHttpHandler } from './routes/http.js';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,10 @@ export async function apply(ctx) {
   const { store, loadConfig, checkAll } = service;
 
   registerTools(ctx, service);
+
+  // 人工防呆 / 防提示词注入（插件端）：写操作必须经 DSH approval 通道由用户确认；
+  // 只读工具自动执行；批量上限在代码层硬拦；未通过一律 fail-closed。
+  ctx.effect(() => ctx.on('tools/pre-execute', createPreExecuteGate()));
 
   /* ---------------- background check ---------------- */
 

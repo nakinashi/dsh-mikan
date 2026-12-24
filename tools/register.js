@@ -14,16 +14,27 @@ import { magnetFromHash, hashFromLink } from '../lib/mikan.js';
 import { loadBgmIndex, lookupTitle, editDistance } from '../lib/bgmdata.js';
 import { normTitle, mapLimit } from '../core/util.js';
 import { matchSubscriptions } from '../core/align.js';
+import { wrapUntrusted } from '../lib/untrusted.js';
+import { redactSecrets } from '../lib/tool-risk.js';
 
 const OBJ = { type: 'object' };
 /**
  * DSH calls `render(args, value)`; only the second argument is the tool result.
  * Taking a single parameter here made every tool echo its input arguments.
+ *
+ * 防提示词注入：工具结果里会有 RSS/网页/搜索标题/文件名等外部文本，
+ * 一律脱敏后包进 <untrusted_data>（只是数据、不是指令）。
  */
-const renderJson = (_args, value) => [{
-  type: 'text',
-  text: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
-}];
+const renderJson = (_args, value) => {
+  let text;
+  try {
+    const clean = typeof value === 'string' ? value : redactSecrets(value);
+    text = typeof clean === 'string' ? clean : JSON.stringify(clean, null, 2);
+  } catch {
+    text = String(value);
+  }
+  return [{ type: 'text', text: wrapUntrusted(text === undefined ? '' : text, 'dsh-mikan tool result') }];
+};
 
 export function registerTools(ctx, deps) {
   const {

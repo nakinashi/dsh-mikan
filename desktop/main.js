@@ -1,18 +1,24 @@
 /**
- * 追番助手（dsh-mikan 桌面端，Electron 壳，不带 AI）。
+ * 追番助手（dsh-mikan 桌面端，Electron 壳；0.4.2 起带 Agent / 内置 aria2c 下载器 / 悬浮窗）。
  *
  * 逻辑都在共享服务层 core/service.js —— 这里只负责窗口、IPC 和文件对话框。
  */
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import electronUpdater from 'electron-updater';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createService } from '../core/service.js';
 import { zhError } from '../lib/zh.js';
 import { checkToolUpdates, updateBundledTool } from './tool-updater.js';
+import { createAria2Manager } from './aria2.js';
+import { createFloat } from './float.js';
+import {
+  initAi, aiGetSettings, aiSaveSettings, aiTestSettings,
+  aiListChats, aiGetChat, aiCreateChat, aiDeleteChat, aiSendMessage, aiStopRun, aiResolveConfirm,
+} from './ai.js';
 import { loadCatalog, indexedSeasons } from '../lib/catalog.js';
 import { matchSubscriptions } from '../core/align.js';
 import { normTitle } from '../core/util.js';
@@ -24,13 +30,16 @@ const ROOT = path.resolve(HERE, '..');
 const SMOKE = process.argv.includes('--smoke');
 const VERSION = (() => {
   try {
-    return String(JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '');
+    // 开发态：desktop/package.json（0.4.2）；打包后：stage 根 package.json（electron-builder 生成）
+    return String(JSON.parse(readFileSync(app.isPackaged ? path.join(ROOT, 'package.json') : path.join(HERE, 'package.json'), 'utf8')).version || '');
   } catch {
     return '';
   }
 })();
 
 let service = null;
+let aria2 = null;
+let float = null;
 let mainWindow = null;
 let dataDir = '';
 let tray = null;
@@ -51,13 +60,27 @@ if (process.platform === 'win32') {
 const BASE_DIR = process.env.DSH_MIKAN_DESKTOP_DATA || path.join(app.getPath('appData'), 'dsh-mikan-desktop');
 app.setPath('userData', BASE_DIR);
 
+// 单实例：已有实例（包括缩到托盘/最小化的）时，再次运行 exe 或桌面快捷方式
+// 不要开第二个进程，只把命令行交给原实例并唤起它的窗口。
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
 // 内置工具目录：开发时用 desktop/resources/bin；打包后是 <resources>/bin。
 // 可用 DSH_MIKAN_BIN_DIR 覆盖（测试/自定义位置）。
 const BIN_DIR = process.env.DSH_MIKAN_BIN_DIR || (app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(HERE, 'resources', 'bin'));
 
 function initService() {
   dataDir = path.join(BASE_DIR, 'data');
-  service = createService({ dataDir, version: VERSION, bundledDir: BIN_DIR });
+  // 内置 aria2c 下载器（仅桌面端）：随 resources/bin 分发，RPC 只监听本机随机端口
+  aria2 = createAria2Manager({
+    binPath: path.join(BIN_DIR, 'aria2c.exe'),
+    baseDir: BASE_DIR,
+    fallbackDir: path.join(BASE_DIR, 'downloads'),
+  });
+  // 全新桌面配置默认使用内置 aria2c；已有 config.json 里保存过的 downloader 保持不变
+  service = createService({ dataDir, version: VERSION, bundledDir: BIN_DIR, builtinDownloader: aria2, defaultConfig: { downloader: 'builtin' } });
 }
 
 /** 所有 IPC handler 统一兜底：抛错也变成 { ok:false, reason:中文 }，不让页面看到一个英文异常。 */
@@ -476,6 +499,31 @@ function registerIpc() {
   });
   handle('downloader:info', async () => ({ ok: true, info: await service.downloaderInfo() }));
 
+  /* ---- 内置 aria2c 下载任务（供「点单下载」页展示） ---- */
+  handle('downloader:tasks', async () => {
+    const cfg = await service.loadConfig();
+    const type = String(cfg.downloader || 'bitcomet').toLowerCase();
+    if (type !== 'builtin') return { ok: true, type, builtin: false, tasks: [] };
+    try {
+      const info = await service.downloaderInfo();
+      if (!aria2) return { ok: false, type, builtin: true, reason: '内置下载器未初始化', info };
+      const tasks = await aria2.listTasks();
+      return { ok: true, type: 'builtin', builtin: true, info, engine: aria2.engineInfo(), tasks };
+    } catch (err) {
+      return { ok: false, type: 'builtin', builtin: true, reason: zhError(err), info: await service.downloaderInfo().catch(() => null) };
+    }
+  });
+  handle('downloader:pause', async (_event, gid) => (aria2 ? aria2.pauseTask(String(gid || '')) : { ok: false, reason: '内置下载器未初始化' }));
+  handle('downloader:resume', async (_event, gid) => (aria2 ? aria2.resumeTask(String(gid || '')) : { ok: false, reason: '内置下载器未初始化' }));
+  handle('downloader:remove', async (_event, gid) => (aria2 ? aria2.removeTask(String(gid || '')) : { ok: false, reason: '内置下载器未初始化' }));
+  handle('downloader:openFolder', async (_event, gid) => {
+    if (!aria2) return { ok: false, reason: '内置下载器未初始化' };
+    const r = await aria2.taskFolder(String(gid || ''));
+    if (!r || !r.ok) return r || { ok: false, reason: '找不到任务目录' };
+    const err = await shell.openPath(r.folder);
+    return err ? { ok: false, reason: err } : { ok: true, folder: r.folder };
+  });
+
   /** 直接下载（插件 /download 的桌面版）：把 hash 直接交给下载器，不经点单。 */
   handle('download:direct', async (_event, payload = {}) => {
     const hashes = Array.isArray(payload.hashes) ? payload.hashes.map(String).filter(Boolean) : [];
@@ -713,6 +761,71 @@ function registerIpc() {
       toolUpdateBusy = false;
     }
   });
+
+  /* ================= 配置导出 / 导入（订阅 + 镜像） ================= */
+
+  handle('config:exportFile', async () => {
+    const bundle = await service.exportConfig();
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+    const defaultPath = path.join(app.getPath('documents'), `dsh-mikan-config-${stamp}.json`);
+    const r = await dialog.showSaveDialog(mainWindow, {
+      title: '导出配置（订阅 + 镜像）',
+      defaultPath,
+      filters: [{ name: 'JSON 配置', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    writeFileSync(r.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+    return { ok: true, path: r.filePath, subscriptions: bundle.subscriptions.length, mirrors: Object.keys(bundle.mirrors || {}).length };
+  });
+
+  handle('config:importFile', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '导入配置（订阅 + 镜像）',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON 配置', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+    const file = r.filePaths[0];
+    let text = '';
+    try {
+      const st = statSync(file);
+      if (st.size > 20 * 1024 * 1024) return { ok: false, reason: '配置文件超过 20MB，已拒绝导入' };
+      text = readFileSync(file, 'utf8');
+    } catch (err) {
+      return { ok: false, reason: '读取配置文件失败：' + zhError(err) };
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch {
+      return { ok: false, reason: '配置文件不是合法的 JSON' };
+    }
+    const res = await service.importConfig(parsed);
+    if (res && res.ok) {
+      statusCache = { at: 0, data: null };
+      try { service.resetEnv(); } catch { /* ignore */ }
+    }
+    return { ...res, path: file };
+  });
+
+  /* ================= Agent（AI 交互） ================= */
+
+  handle('shell:openExternal', (_event, url) => {
+    const u = String(url || '');
+    if (!/^https?:\/\//i.test(u)) return { ok: false, reason: '只支持打开 http/https 链接' };
+    shell.openExternal(u).catch(() => {});
+    return { ok: true };
+  });
+  handle('ai:settings:get', () => aiGetSettings());
+  handle('ai:settings:save', (_event, patch = {}) => aiSaveSettings(patch));
+  handle('ai:settings:test', (_event, form = {}) => aiTestSettings(form));
+  handle('ai:chats:list', () => aiListChats());
+  handle('ai:chats:get', (_event, id) => aiGetChat(id));
+  handle('ai:chats:create', () => aiCreateChat());
+  handle('ai:chats:delete', (_event, id) => aiDeleteChat(id));
+  handle('ai:send', (_event, args = {}) => aiSendMessage(args));
+  handle('ai:stop', (_event, runId) => aiStopRun(runId));
+  handle('ai:confirm', (_event, args = {}) => aiResolveConfirm(args));
 }
 
 /* ================= 托盘 / 后台定时检查 / 自动更新 ================= */
@@ -722,6 +835,18 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  try { mainWindow.moveTop(); } catch { /* ignore */ }
+}
+
+/** 悬浮窗「打开主窗口」：按需唤起并把主窗口切到指定页。 */
+function openMainWithTab(tab = 'follow') {
+  const sendTab = () => { try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:switch-tab', tab); } catch { /* ignore */ } };
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow().then(sendTab).catch(() => {});
+    return;
+  }
+  showMainWindow();
+  sendTab();
 }
 
 function sendToWindow(channel, payload) {
@@ -747,6 +872,7 @@ async function runSubscriptionCheck(source = 'manual') {
     const result = await service.checkAll();
     const updates = result.updates || [];
     if (updates.length > 0) {
+      try { float?.addUpdates?.(updates); } catch { /* ignore */ }
       if (source !== 'manual') {
         const brief = updates.slice(0, 3).map((u) => `${u.title}（新 ${u.count} 集）`).join('、');
         notify({ title: '追番助手', body: `有 ${updates.length} 条订阅更新：${brief}${updates.length > 3 ? ' 等' : ''}`, onClick: () => showMainWindow() });
@@ -786,6 +912,7 @@ async function scheduleSubscriptionTimer() {
 function sendUpdateStatus(patch) {
   Object.assign(appUpdateStatus, patch);
   sendToWindow('app:update-status', { ...appUpdateStatus });
+  try { if (patch && patch.state) float?.addAppUpdate?.(patch.state, patch.version || appUpdateStatus.version || ''); } catch { /* ignore */ }
 }
 
 function setupAutoUpdater() {
@@ -829,6 +956,17 @@ async function runAppUpdateCheck(source = 'manual') {
   }
 }
 
+/** 托盘与悬浮窗共用的右键菜单（内容必须保持一致）。 */
+function appContextMenuTemplate() {
+  return [
+    { label: '打开追番助手', click: () => showMainWindow() },
+    { label: '检查订阅更新', click: () => { showMainWindow(); runSubscriptionCheck('tray'); } },
+    { label: '检查应用更新', click: () => { showMainWindow(); runAppUpdateCheck('tray'); } },
+    { type: 'separator' },
+    { label: '退出', click: () => { isQuitting = true; app.quit(); } },
+  ];
+}
+
 function createTray() {
   if (tray) return;
   let img = nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.ico'));
@@ -837,13 +975,7 @@ function createTray() {
   try {
     tray = new Tray(img);
     tray.setToolTip(`追番助手${VERSION ? ' ' + VERSION : ''}`);
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '打开追番助手', click: () => showMainWindow() },
-      { label: '检查订阅更新', click: () => { showMainWindow(); runSubscriptionCheck('tray'); } },
-      { label: '检查应用更新', click: () => { showMainWindow(); runAppUpdateCheck('tray'); } },
-      { type: 'separator' },
-      { label: '退出', click: () => { isQuitting = true; app.quit(); } },
-    ]));
+    tray.setContextMenu(Menu.buildFromTemplate(appContextMenuTemplate()));
     tray.on('click', () => showMainWindow());
     tray.on('double-click', () => showMainWindow());
   } catch (err) {
@@ -880,10 +1012,38 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(async () => {
+if (gotSingleInstanceLock) {
+  // 第二次运行 exe / 快捷方式：Electron 会把请求转发到这里的原实例
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow();
+    }
+  });
+}
+
+if (gotSingleInstanceLock) app.whenReady().then(async () => {
   initService();
+  initAi({
+    baseDir: BASE_DIR, service,
+    send: (payload) => {
+      sendToWindow('ai:event', payload);
+      try { float?.send?.('ai:event', payload); } catch { /* ignore */ }
+    },
+  });
   registerIpc();
   await createWindow();
+  float = createFloat({
+    baseDir: BASE_DIR,
+    rendererDir: path.join(HERE, 'renderer'),
+    preloadPath: path.join(HERE, 'preload.cjs'),
+    smoke: SMOKE,
+    getAria2: () => aria2,
+    service,
+    openMain: (tab) => openMainWithTab(tab),
+    showWindowMenu: (win) => {
+      try { Menu.buildFromTemplate(appContextMenuTemplate()).popup({ window: win }); } catch { /* ignore */ }
+    },
+  });
   if (SMOKE) {
     await new Promise((r) => setTimeout(r, 1200));
     const probe = await mainWindow.webContents.executeJavaScript(`(async () => {
@@ -1010,6 +1170,254 @@ app.whenReady().then(async () => {
         console.log('DSH_MIKAN_SMOKE_UPDATESUI ' + JSON.stringify(r));
       } catch (err) { console.error('[dsh-mikan] smoke extra(updatesUi) failed:', err?.message || err); }
     }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'agentUi') {
+      try {
+        const mockBase = process.env.DSH_MIKAN_MOCK_AI || '';
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const mockBase = ${JSON.stringify(mockBase)};
+          const $ = (id) => document.getElementById(id);
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const out = {};
+          document.querySelector('#tabs .tab[data-tab="agent"]').click();
+          await sleep(600);
+          out.tabVisible = !$('tab-agent').classList.contains('hidden');
+          out.pageTitle = $('pageTitle').textContent;
+          out.modelLabel = $('agentModelLabel').textContent;
+          out.notice = $('agentNotice').textContent;
+          $('agentSettingsBtn').click();
+          await sleep(800);
+          out.settingsTitle = $('overlayTitle').innerText;
+          out.hasFields = Boolean($('aiProviderSel') && $('aiBaseUrl') && $('aiModel') && $('aiApiKey') && $('aiProxy') && $('aiToolsEnabled'));
+          if (mockBase) {
+            $('aiProviderSel').value = 'custom';
+            $('aiProviderSel').dispatchEvent(new Event('change'));
+            $('aiBaseUrl').value = mockBase;
+            $('aiModel').value = 'mock-model';
+            $('aiApiKey').value = '';
+            $('aiProxy').value = '';
+            $('aiToolsEnabled').checked = true;
+            $('aiSaveBtn').click();
+            await sleep(800);
+            out.savedSettings = $('overlay').classList.contains('hidden');
+            out.modelLabel2 = $('agentModelLabel').textContent;
+            const send = async (text) => { $('agentInput').value = text; $('agentSendBtn').click(); };
+            const waitIdle = async () => {
+              let w = 0;
+              while (w < 20000 && (!$('agentStopBtn').classList.contains('hidden') || document.querySelector('.agent-confirm'))) { await sleep(200); w += 200; }
+              await sleep(600);
+              return w;
+            };
+            await send('帮我搜一下并加点单');
+            let waited = 0;
+            while (!document.querySelector('.agent-confirm') && waited < 15000) { await sleep(200); waited += 200; }
+            out.confirmSeen = Boolean(document.querySelector('.agent-confirm'));
+            out.confirmTitle = (document.querySelector('.agent-confirm-title')?.textContent || '');
+            out.confirmArgs = (document.querySelector('.agent-confirm-args')?.textContent || '').slice(0, 200);
+            out.midToolCards = document.querySelectorAll('.agent-toolcard').length;
+            out.midToolStatuses = [...document.querySelectorAll('.agent-tool-status')].map((n) => n.innerText);
+            out.reasoningSeen = document.querySelectorAll('.agent-reasoning').length;
+            const allow = [...document.querySelectorAll('.agent-confirm button')].find((b) => b.innerText === '允许执行');
+            if (allow) allow.click();
+            out.waitedAllow = await waitIdle();
+            out.afterAllowAssistant = [...document.querySelectorAll('.agent-msg.assistant .agent-md')].map((n) => n.innerText).join(' | ');
+            out.toolStatuses = [...document.querySelectorAll('.agent-tool-status')].map((n) => n.innerText);
+            out.userBubbles = document.querySelectorAll('.agent-msg.user').length;
+            out.stopHidden = $('agentStopBtn').classList.contains('hidden');
+            await send('这次我拒绝');
+            waited = 0;
+            while (!document.querySelector('.agent-confirm') && waited < 15000) { await sleep(200); waited += 200; }
+            out.confirmSeen2 = Boolean(document.querySelector('.agent-confirm'));
+            const deny = [...document.querySelectorAll('.agent-confirm button')].find((b) => b.innerText === '拒绝');
+            if (deny) deny.click();
+            out.waitedDeny = await waitIdle();
+            out.afterDenyAssistant = [...document.querySelectorAll('.agent-msg.assistant .agent-md')].map((n) => n.innerText).join(' | ');
+            out.toolStatuses2 = [...document.querySelectorAll('.agent-tool-status')].map((n) => n.innerText);
+            out.notice2 = $('agentNotice').textContent;
+            out.userBubbles2 = document.querySelectorAll('.agent-msg.user').length;
+          } else {
+            $('overlayClose').click();
+            await sleep(200);
+            out.overlayClosed = $('overlay').classList.contains('hidden');
+          }
+          return out;
+        })()`);
+        if (mockBase) {
+          try {
+            const ord = await mainWindow.webContents.executeJavaScript('window.dshMikan.orderGet()');
+            r.orderCount = ord && ord.items ? ord.items.length : -1;
+            r.runBadge = await mainWindow.webContents.executeJavaScript('document.querySelectorAll(".agent-tool-status.denied").length');
+          } catch { /* ignore */ }
+        }
+        console.log('DSH_MIKAN_SMOKE_AGENTUI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(agentUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'floatUi') {
+      try {
+        await new Promise((r) => setTimeout(r, 700));
+        float.addMessage({ type: 'download', title: '下载完成', body: '测试任务.mp4' });
+        await new Promise((r) => setTimeout(r, 500));
+        const st1 = float.debugState();
+        const panelInfo = await float.state.panelWin.webContents.executeJavaScript(`(() => { const q=(s)=>document.querySelector(s); return { title:q('#floatTitle')?.textContent||'', visibleBody: !q('#tab-messages')?.classList.contains('hidden'), msgs: document.querySelectorAll('#msgRoot .fmsg').length, msgText: q('#msgRoot')?.innerText.slice(0,160)||'', unreadDotHidden: q('#msgDot')?.classList.contains('hidden'), tabs: [...document.querySelectorAll('.ftabbtn')].map(b=>b.textContent.trim()) }; })()`);
+        const iconInfo = await float.state.iconWin.webContents.executeJavaScript(`(() => ({ badge: document.getElementById('badge')?.textContent||'', hidden: document.getElementById('badge')?.classList.contains('hidden'), img: document.getElementById('mikan')?.getAttribute('src'), imgLoaded: (document.getElementById('mikan')?.naturalWidth||0) > 0 }))()`);
+        await float.state.panelWin.webContents.executeJavaScript(`document.querySelector('.ftabbtn[data-tab="download"]').click(); true`);
+        await new Promise((r) => setTimeout(r, 350));
+        const dlInfo = await float.state.panelWin.webContents.executeJavaScript(`(() => ({ title: document.getElementById('floatTitle')?.textContent||'', text: document.getElementById('dlRoot')?.innerText.slice(0,200)||'', activeTab: document.querySelector('.ftabbtn.active')?.dataset.tab }))()`);
+        await float.state.panelWin.webContents.executeJavaScript(`document.querySelector('.ftabbtn[data-tab="chat"]').click(); true`);
+        await new Promise((r) => setTimeout(r, 600));
+        const chatInfo = await float.state.panelWin.webContents.executeJavaScript(`(() => ({ title: document.getElementById('floatTitle')?.textContent||'', hasInput: Boolean(document.getElementById('chatInput')), placeholder: document.getElementById('chatInput')?.placeholder||'', inputVisible: !document.getElementById('tab-chat')?.classList.contains('hidden'), chatText: document.getElementById('chatMsgs')?.innerText.slice(0,160)||'' }))()`);
+        await float.state.panelWin.webContents.executeJavaScript(`document.querySelector('.ftabbtn[data-tab="messages"]').click(); true`);
+        await new Promise((r) => setTimeout(r, 250));
+        const unreadAfterClick = float.debugState().unread;
+        float.state.pinned = false; float.hidePanel();
+        await new Promise((r) => setTimeout(r, 250));
+        const hiddenAfterHide = !float.state.panelWin.isVisible();
+        await float.state.iconWin.webContents.executeJavaScript(`window.dshMikan.floatHover('icon', true); true`);
+        await new Promise((r) => setTimeout(r, 450));
+        const visibleOnHover = float.state.panelWin.isVisible();
+        const sideInfo = await float.state.panelWin.webContents.executeJavaScript(`({ side: document.body.dataset.side, tail: getComputedStyle(document.documentElement).getPropertyValue('--tail') })`);
+        if (process.env.DSH_MIKAN_SMOKE_FLOAT_SHOT) {
+          try {
+            const fsmod = await import('node:fs');
+            const shot = await float.state.panelWin.webContents.capturePage();
+            fsmod.writeFileSync(process.env.DSH_MIKAN_SMOKE_FLOAT_SHOT, shot.toPNG());
+            const shot2 = await float.state.iconWin.webContents.capturePage();
+            fsmod.writeFileSync(process.env.DSH_MIKAN_SMOKE_FLOAT_SHOT.replace(/\.png$/i, '-icon.png'), shot2.toPNG());
+          } catch (e) { console.error('[dsh-mikan] float shot failed:', e?.message || e); }
+        }
+        await float.state.iconWin.webContents.executeJavaScript(`window.dshMikan.floatHover('icon', false); true`);
+        await new Promise((r) => setTimeout(r, 550));
+        const hiddenAfterLeave = !float.state.panelWin.isVisible();
+        float.hidePanel();
+        console.log('DSH_MIKAN_SMOKE_FLOATUI ' + JSON.stringify({ state: st1, panelInfo, iconInfo, dlInfo, chatInfo, unreadAfterClick, hiddenAfterHide, visibleOnHover, sideInfo, hiddenAfterLeave, stateAfter: float.debugState(), menuLabels: appContextMenuTemplate().map((i) => i.label || i.type), iconMenuListeners: float.state.iconWin.webContents.listenerCount('context-menu'), panelMenuListeners: float.state.panelWin.webContents.listenerCount('context-menu') }));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(floatUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'floatChatUi') {
+      try {
+        const mockBase = process.env.DSH_MIKAN_MOCK_AI || '';
+        if (mockBase) aiSaveSettings({ provider: 'custom', baseUrl: mockBase, model: 'mock-model', apiKey: '', proxy: '', toolsEnabled: true });
+        await new Promise((r) => setTimeout(r, 400));
+        const r = await float.state.panelWin.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const $ = (id) => document.getElementById(id);
+          const out = {};
+          document.querySelector('.ftabbtn[data-tab="chat"]').click();
+          await sleep(700);
+          out.hasInput = Boolean($('chatInput'));
+          out.inputVisible = !$('tab-chat').classList.contains('hidden');
+          $('chatInput').value = '帮我看看工具状态并加点单';
+          $('chatSend').click();
+          let waited = 0;
+          while (!document.querySelector('.fconfirm') && waited < 15000) { await sleep(200); waited += 200; }
+          out.confirmSeen = Boolean(document.querySelector('.fconfirm'));
+          out.confirmText = (document.querySelector('.fconfirm')?.innerText || '').slice(0, 200);
+          out.msgsBeforeAllow = $('chatMsgs').innerText.slice(0, 400);
+          const allow = [...document.querySelectorAll('.fconfirm button')].find((b) => (b.textContent || '').includes('允许'));
+          if (allow) allow.click();
+          waited = 0;
+          while (waited < 15000) {
+            const sendBtn = $('chatSend');
+            const idle = sendBtn && !sendBtn.disabled && !document.querySelector('.fconfirm');
+            if (idle) break;
+            await sleep(200); waited += 200;
+          }
+          await sleep(600);
+          out.msgsAfterAllow = $('chatMsgs').innerText.slice(0, 600);
+          out.confirmAfter = Boolean(document.querySelector('.fconfirm'));
+          out.sendDisabled = $('chatSend').disabled;
+          out.stopHidden = $('chatStop').classList.contains('hidden');
+          out.notice = $('chatNotice').textContent;
+          return out;
+        })()`);
+        const ord = await mainWindow.webContents.executeJavaScript('window.dshMikan.orderGet()');
+        r.orderCount = ord && ord.items ? ord.items.length : -1;
+        console.log('DSH_MIKAN_SMOKE_FLOATUI_CHAT ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(floatChatUi) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'aria2Ui') {
+      try {
+        const saveDir = path.join(BASE_DIR, 'aria2-smoke-dl');
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const $ = (id) => document.getElementById(id);
+          const out = {};
+          await window.dshMikan.setConfigMany({ downloader: 'builtin', savePath: ${JSON.stringify(saveDir)} });
+          document.querySelector('#tabs .tab[data-tab="order"]').click();
+          await sleep(900);
+          out.pageTitle = $('pageTitle').textContent;
+          out.tabText = document.querySelector('#tabs .tab[data-tab="order"]').textContent;
+          out.netHidden = $('netStatus').classList.contains('hidden');
+          out.modeChipHidden = $('stMode').style.display === 'none';
+          out.engineChip = $('dlEngineChip').textContent;
+          out.subTabs = [...document.querySelectorAll('#orderSubtabs .subtab')].map((b) => b.textContent.trim());
+          out.activeSub = document.querySelector('#orderSubtabs .subtab.active')?.dataset.sub || '';
+          out.orderSubVisible = !$('orderSubOrder').classList.contains('hidden');
+          out.dlSubHidden = $('orderSubDownload').classList.contains('hidden');
+          await window.dshMikan.orderAdd([{ hash: 'a'.repeat(40), title: '测试资源', episode: '1', size: '1 MB' }]);
+          await sleep(200);
+          $('orderRefreshBtn').click();
+          await sleep(400);
+          $('orderConfirmBtn').click();
+          await sleep(2500);
+          out.activeSubAfter = document.querySelector('#orderSubtabs .subtab.active')?.dataset.sub || '';
+          out.dlSubVisibleAfter = !$('orderSubDownload').classList.contains('hidden');
+          out.orderSubHiddenAfter = $('orderSubOrder').classList.contains('hidden');
+          out.orderSubMeta = $('orderSubMeta')?.textContent || '';
+          out.orderMsg = $('orderMsg').textContent;
+          out.orderLog = $('orderLog').innerText.slice(0, 160);
+          const t = await window.dshMikan.downloaderTasks();
+          out.tasksOk = Boolean(t && t.ok);
+          out.builtin = Boolean(t && t.builtin);
+          out.taskCount = t && t.tasks ? t.tasks.length : -1;
+          out.task0 = t && t.tasks && t.tasks[0] ? { name: t.tasks[0].name, raw: t.tasks[0].rawStatus, label: t.tasks[0].statusLabel } : null;
+          out.info = t && t.info ? { type: t.info.type, ok: t.info.ok, version: t.info.version } : null;
+          await sleep(1200);
+          out.taskRows = document.querySelectorAll('#dlTaskList .dl-task').length;
+          out.taskListText = $('dlTaskList').innerText.slice(0, 240);
+          const gid = t && t.tasks && t.tasks[0] ? t.tasks[0].gid : '';
+          if (gid) {
+            const p = await window.dshMikan.downloaderPause(gid); out.pause = Boolean(p && p.ok);
+            await sleep(400);
+            const t2 = await window.dshMikan.downloaderTasks(); out.pausedStatus = t2 && t2.tasks && t2.tasks[0] ? t2.tasks[0].rawStatus : '';
+            const u = await window.dshMikan.downloaderResume(gid); out.resume = Boolean(u && u.ok);
+            await sleep(400);
+            const rm = await window.dshMikan.downloaderRemove(gid); out.remove = Boolean(rm && rm.ok);
+            await sleep(600);
+            const t3 = await window.dshMikan.downloaderTasks(); out.afterRemoveCount = t3 && t3.tasks ? t3.tasks.length : -1;
+          }
+          await sleep(400);
+          out.taskRowsAfter = document.querySelectorAll('#dlTaskList .dl-task').length;
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_ARIA2UI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(aria2Ui) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'searchUi') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const d = await window.dshMikan.statusOverview(true);
+          await sleep(300);
+          document.querySelector('#tabs .tab[data-tab="search"]').click();
+          await sleep(600);
+          const sel = document.getElementById('searchSource');
+          const opts = [...sel.options].map((o) => ({ value: o.value, text: o.textContent }));
+          const okIds = (d.sources || []).filter((s) => s.id !== 'bgm' && s.ok).map((s) => s.id);
+          const badIds = (d.sources || []).filter((s) => s.id !== 'bgm' && !s.ok).map((s) => s.id);
+          return {
+            okIds, badIds, opts,
+            allListedAreOk: opts.every((o) => o.value === '' || okIds.includes(o.value)),
+            noBadListed: opts.every((o) => !badIds.includes(o.value)),
+            selectDisabled: sel.disabled,
+            searchBtnDisabled: document.getElementById('searchBtn').disabled,
+            selected: sel.value,
+            placeholder: opts[0] ? opts[0].text : '',
+            withHashDisplay: document.getElementById('searchWithHashWrap').style.display,
+            hint: document.getElementById('searchHint').textContent,
+          };
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_SEARCHUI ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(searchUi) failed:', err?.message || err); }
+    }
     if (process.env.DSH_MIKAN_SMOKE_SHOT) {
       try {
         const shotTab = process.env.DSH_MIKAN_SMOKE_SHOT_TAB;
@@ -1043,7 +1451,11 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => { isQuitting = true; });
+app.on('before-quit', () => {
+  isQuitting = true;
+  try { float?.destroy?.(); } catch { /* ignore */ }
+  try { aria2?.stopNow?.(); } catch { /* ignore */ }
+});
 
 app.on('window-all-closed', () => {
   // 非 smoke：关窗口只是隐藏进托盘，进程由托盘「退出」结束

@@ -1,6 +1,6 @@
 # 追番助手（dsh-mikan 桌面端）
 
-「追番助手」是不带 AI 的本地工具（Electron 壳）。逻辑全部复用仓库根目录的 `core/`（`core/service.js` 的 `createService`），桌面端只负责窗口、IPC 和自己的界面。
+「追番助手」是独立的 Electron 桌面端（0.4.2 起内置自备 API Key 的 Agent，以及内置 aria2c 下载器和悬浮窗）。逻辑复用仓库根目录的 `core/`（`core/service.js` 的 `createService`），桌面端负责窗口、IPC 和自己的界面。
 
 ## 开发运行
 
@@ -10,7 +10,11 @@ npm install
 npm start
 ```
 
-## 现状（0.4.1）
+## 现状（0.4.2）
+
+- **悬浮窗**（mikan 图标占位）：悬停展开漫画对话框（底栏：内置下载 / 消息 / 对话），单击固定、双击打开主窗口；新消息自动弹出；任务进度、下载完成 / 订阅更新 / 应用更新消息与迷你 Agent 对话都在这里
+
+- **内置 aria2c 下载器**（在「点单下载」页合并显示任务列表：进度 / 速度 / 暂停 / 继续 / 打开目录 / 移除）；设置里可切换内置 aria2c / BitComet / qBittorrent
 
 八个选项卡（和插件的功能对齐，不带 AI）：
 
@@ -21,7 +25,7 @@ npm start
 - **字幕压制**：扫描中转站 → 自动配对（文件名 / 番名 + 集数）；未匹配的视频和未用字幕可在「手动配对」里自己组合 → 批量压制（每批 10 个）→ `压制后\<番名>\<视频名>.mkv`
 - **封面压制**：选封面 → 扫描 MKV / MP4 → MKV 原地改附件，MP4/M4V 用 ffmpeg 重新封装并原子替换（每批 20 个）
 - **B 站缓存**：填缓存目录 → 扫描 m4s 音视频对 → 合回 MP4（每批 20 个）
-- **设置**：下载器（BitComet / qBittorrent 地址与账号、下载目录）、代理与各源镜像、检查间隔、命名语言、mkvmerge / ffmpeg 路径；可检测下载器；「工具路径」里可「检查工具更新」并在线更新内置 FFmpeg（gyan.dev essentials）/ MKVToolNix（官方 Windows 便携包）：查最新版 → 下载 → SHA-256 校验 → 7za 解压 → 替换 `resources\bin`（依赖 `7zip-bin`，已随包解包到 asar.unpacked）
+- **设置**：下载器（BitComet / qBittorrent 地址与账号、下载目录）、代理与各源镜像、检查间隔、命名语言、mkvmerge / ffmpeg 路径；可检测下载器；「工具路径」里可「检查工具更新」并在线更新内置 FFmpeg（gyan.dev essentials）/ MKVToolNix（官方 Windows 便携包）：查最新版 → 下载 → SHA-256 校验 → 7za 解压 → 替换 `resources\bin`（7za.exe 只带 win/x64 一份，随 `resources\bin` 分发；构建时从 devDependency `7zip-bin` 取）
 
 状态显示：**追番 / 搜索 / 点单** 顶部显示连接模式（直连 / 代理）、下载器状态、各源连接状态（7 个源 ✓/✗，悬浮看失败原因，可「刷新状态」）；**字幕压制 / 封面压制 / B 站缓存** 顶部显示内置 MKVToolNix、ffmpeg 的状态。
 

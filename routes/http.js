@@ -66,6 +66,8 @@ export function createHttpHandler(deps) {
     scanBiliCache,
     convertBiliBatch,
     sources,
+    exportConfig,
+    importConfig,
   } = deps;
 
   // 新搜索源的可用性探测（/state 与 /source-status 共用，60 秒缓存）
@@ -1015,6 +1017,16 @@ export function createHttpHandler(deps) {
               await saveConfig({ proxy: '' });
               resetEnv();
               return send(res, 200, { ok: true, proxy: '' });
+            }
+            if (route === '/export-config' && req.method === 'GET') {
+              const bundle = await exportConfig();
+              return send(res, 200, { ok: true, bundle });
+            }
+            if (route === '/import-config' && req.method === 'POST') {
+              const body = await readBody(req);
+              const bundle = body && body.bundle !== undefined ? body.bundle : body;
+              const r = await importConfig(bundle);
+              return send(res, 200, r);
             }
             return send(res, 404, { ok: false, reason: `接口不存在：${route}` });
           } catch (err) {

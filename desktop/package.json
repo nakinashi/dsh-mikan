@@ -1,8 +1,8 @@
 {
   "name": "dsh-mikan-desktop",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
-  "description": "追番助手（dsh-mikan 桌面端，不带 AI）：追番、搜索、点单下载、媒体库整理与压制",
+  "description": "追番助手（dsh-mikan 桌面端）：追番、搜索、点单下载、媒体库整理与压制、Agent（自备 API Key）",
   "type": "module",
   "main": "main.js",
   "scripts": {
@@ -13,10 +13,11 @@
   },
   "devDependencies": {
     "electron": "44.11.5",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "7zip-bin": "^5.2.0"
   },
   "dependencies": {
-    "7zip-bin": "^5.2.0",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "undici": "^7.30.5"
   }
 }

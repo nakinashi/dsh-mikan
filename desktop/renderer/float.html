@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="./float.css" />
+</head>
+<body data-side="left">
+  <div class="shell">
+    <div class="bubble-tail" id="bubbleTail"></div>
+    <div class="bubble">
+      <div class="bubble-head">
+        <span class="bubble-badge">追番助手</span>
+        <span class="bubble-title" id="floatTitle">消息</span>
+      </div>
+      <div class="bubble-body">
+        <div id="tab-download" class="ftab hidden">
+          <div id="dlRoot" class="fdl-list"></div>
+        </div>
+        <div id="tab-messages" class="ftab">
+          <div id="msgRoot" class="fmsg-list"></div>
+        </div>
+        <div id="tab-chat" class="ftab hidden">
+          <div id="chatMsgs" class="fchat-msgs"></div>
+          <div id="chatBar" class="fchat-bar">
+            <textarea id="chatInput" placeholder="跟 Agent 说点什么…（Enter 发送）" rows="1"></textarea>
+            <button id="chatSend" type="button" title="发送">发送</button>
+            <button id="chatStop" type="button" class="hidden" title="停止生成">■</button>
+          </div>
+          <div id="chatNotice" class="fchat-notice"></div>
+        </div>
+      </div>
+      <div class="bubble-tabs" id="floatTabs">
+        <button class="ftabbtn" data-tab="download" type="button">内置下载</button>
+        <button class="ftabbtn active" data-tab="messages" type="button">消息<span id="msgDot" class="msgdot hidden"></span></button>
+        <button class="ftabbtn" data-tab="chat" type="button">对话</button>
+      </div>
+    </div>
+  </div>
+  <script src="./float.js"></script>
+</body>
+</html>

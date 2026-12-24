@@ -29,14 +29,24 @@ fs.mkdirSync(STAGE, { recursive: true });
 
 copy(path.join(DESKTOP, 'main.js'), path.join(STAGE, 'desktop', 'main.js'));
 copy(path.join(DESKTOP, 'tool-updater.js'), path.join(STAGE, 'desktop', 'tool-updater.js'));
+copy(path.join(DESKTOP, 'ai.js'), path.join(STAGE, 'desktop', 'ai.js'));
+copy(path.join(DESKTOP, 'ai-provider.js'), path.join(STAGE, 'desktop', 'ai-provider.js'));
+copy(path.join(DESKTOP, 'aria2.js'), path.join(STAGE, 'desktop', 'aria2.js'));
+copy(path.join(DESKTOP, 'float.js'), path.join(STAGE, 'desktop', 'float.js'));
 copy(path.join(DESKTOP, 'preload.cjs'), path.join(STAGE, 'desktop', 'preload.cjs'));
 copy(path.join(DESKTOP, 'renderer'), path.join(STAGE, 'desktop', 'renderer'));
 copy(path.join(DESKTOP, 'resources', 'bin'), path.join(STAGE, 'desktop', 'resources', 'bin'));
+// 内置解压器只带 win/x64 的 7za.exe（从 devDependency 7zip-bin 取）；
+// 不再把整个 7zip-bin（含 linux/mac/arm64 等全平台二进制）打进 asar.unpacked
+const zaSrc = path.join(DESKTOP, 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe');
+if (!fs.existsSync(zaSrc)) throw new Error('缺少 7za.exe（请先在 desktop 目录 npm install）：' + zaSrc);
+fs.copyFileSync(zaSrc, path.join(STAGE, 'desktop', 'resources', 'bin', '7za.exe'));
 copy(path.join(DESKTOP, 'resources', 'licenses'), path.join(STAGE, 'desktop', 'resources', 'licenses'));
 copy(path.join(DESKTOP, 'build', 'icon.ico'), path.join(STAGE, 'build', 'icon.ico'));
 copy(path.join(ROOT, 'core'), path.join(STAGE, 'core'));
+copy(path.join(ROOT, 'tools'), path.join(STAGE, 'tools'));
 copy(path.join(ROOT, 'lib'), path.join(STAGE, 'lib'));
-copy(path.join(ROOT, 'assets', 'icon-180.png'), path.join(STAGE, 'assets', 'icon-180.png'));
+copy(path.join(ROOT, 'assets'), path.join(STAGE, 'assets'));
 copy(path.join(ROOT, 'LICENSE'), path.join(STAGE, 'LICENSE'));
 
 const pkg = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8'));
@@ -61,6 +71,7 @@ const appPkg = {
       'desktop/**/*',
       '!desktop/resources/**',
       'core/**/*',
+      'tools/**/*',
       'lib/**/*',
       'assets/**/*',
       'build/**/*',
@@ -71,11 +82,12 @@ const appPkg = {
       { from: 'desktop/resources/licenses', to: 'licenses', filter: ['**/*'] },
     ],
     asar: true,
-    asarUnpack: ['node_modules/7zip-bin/**'],
     publish: [{ provider: 'github', owner: 'nakinashi', repo: 'dsh-mikan' }],
     win: {
       target: [{ target: 'nsis', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }],
       icon: 'build/icon.ico',
+      // 只留中英文语言包，locales 从 ~48MB 降到 ~3MB
+      electronLanguages: ['zh-CN', 'en-US'],
     },
     nsis: {
       oneClick: false,

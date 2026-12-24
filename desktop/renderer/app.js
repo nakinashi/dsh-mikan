@@ -53,15 +53,15 @@ function renderTools() {
 
 /* ---------------- Tab ---------------- */
 
-const TAB_TITLES = { follow: '追番', search: '搜索', order: '点单', library: '媒体库', mux: '字幕压制', cover: '封面压制', bili: 'B 站缓存', settings: '设置' };
+const TAB_TITLES = { follow: '追番', search: '搜索', agent: 'Agent', order: '点单下载', library: '媒体库', mux: '字幕压制', cover: '封面压制', bili: 'B 站缓存', settings: '设置' };
 
 function switchTab(tab) {
-  const map = { follow: 'tab-follow', search: 'tab-search', order: 'tab-order', library: 'tab-library', mux: 'tab-mux', cover: 'tab-cover', bili: 'tab-bili', settings: 'tab-settings' };
+  const map = { follow: 'tab-follow', search: 'tab-search', agent: 'tab-agent', order: 'tab-order', library: 'tab-library', mux: 'tab-mux', cover: 'tab-cover', bili: 'tab-bili', settings: 'tab-settings' };
   for (const [name, id] of Object.entries(map)) $(id).classList.toggle('hidden', name !== tab);
   document.querySelectorAll('#tabs .tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
   if ($('pageTitle')) $('pageTitle').textContent = TAB_TITLES[tab] || '';
   // 追番 / 搜索 / 点单：右上角显示 连接模式 + 下载器状态；下方状态条显示各源连接状态
-  const netTab = tab === 'follow' || tab === 'search' || tab === 'order';
+  const netTab = tab === 'follow' || tab === 'search';
   $('netStatus').classList.toggle('hidden', !netTab);
   $('stMode').style.display = netTab ? '' : 'none';
   $('stDownloader').style.display = netTab ? '' : 'none';
@@ -70,8 +70,16 @@ function switchTab(tab) {
   const toolTab = tab === 'mux' || tab === 'cover' || tab === 'bili';
   $('chipMkv').style.display = toolTab ? '' : 'none';
   $('chipFfmpeg').style.display = toolTab ? '' : 'none';
+  // 切回这些页面时刷新数据（Agent / 其他入口改过订阅、点单、更新后能看到最新状态）
+  if (tab === 'order') { refreshOrder(); refreshDownloadTasks(); switchOrderSub(orderSubTab, { noRefresh: true }); }
+  if (tab === 'follow') { refreshUpdates(); refreshSubs(); }
 }
 document.querySelectorAll('#tabs .tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+if (api.onSwitchTab) {
+  api.onSwitchTab((tab) => {
+    if (tab && ['follow', 'search', 'agent', 'order', 'library', 'mux', 'cover', 'bili', 'settings'].includes(tab)) switchTab(tab);
+  });
+}
 
 /* ---------------- 顶部状态条（连接模式 / 下载器 / 源连接） ---------------- */
 
@@ -90,7 +98,7 @@ function renderNetStatus(d) {
   m.className = 'chip ' + (env.mode ? 'ok' : 'bad');
   m.title = env.mode === 'proxy' ? '通过代理访问源站' : (env.mode === 'direct' ? '直连（不走代理）' : '尚未探测到连接模式');
   const dc = $('stDownloader');
-  const typeName = dl.type === 'qbittorrent' ? 'qBittorrent' : (dl.type === 'bitcomet' ? 'BitComet' : (dl.type || '下载器'));
+  const typeName = dl.type === 'qbittorrent' ? 'qBittorrent' : (dl.type === 'bitcomet' ? 'BitComet' : (dl.type === 'builtin' ? '内置 aria2c' : (dl.type || '下载器')));
   dc.textContent = `下载器：${typeName} ${dl.ok ? '✓' : '✗'}${dl.ok && dl.version ? ' ' + dl.version : ''}`;
   dc.className = 'chip ' + (dl.ok ? 'ok' : 'bad');
   dc.title = dl.ok ? (dl.base || '') : (dl.reason || '未就绪');
@@ -104,6 +112,8 @@ function renderNetStatus(d) {
     c.title = s.ok ? '已连接' : (s.reason || '不可用');
     box.appendChild(c);
   }
+  // 状态更新后，让搜索源下拉跟着可用性刷新（只列可用的源）
+  renderSearchSourceOptions();
 }
 
 async function refreshStatus(force) {
@@ -1233,15 +1243,51 @@ async function doCheckUpdates() {
 
 /* ---- 搜索 ---- */
 
+function availableSearchSources() {
+  // 还没探测过：返回 null（界面显示“正在检测可用源…”）
+  if (!statusData) return null;
+  const byId = new Map((statusData.sources || []).map((s) => [s.id, s]));
+  return sourceList.filter((s) => {
+    const st = byId.get(s.id);
+    return Boolean(st && st.ok);
+  });
+}
+
 function renderSearchSourceOptions() {
   const sel = $('searchSource');
+  const btn = $('searchBtn');
+  const prev = sel.value || 'mikan';
   sel.textContent = '';
-  for (const s of sourceList) {
+  const avail = availableSearchSources();
+  const placeholder = (text) => {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = text;
+    sel.appendChild(o);
+    sel.disabled = true;
+    btn.disabled = true;
+  };
+  if (avail === null) {
+    placeholder('正在检测可用源…');
+    renderSearchFilters();
+    return;
+  }
+  if (avail.length === 0) {
+    placeholder('没有可用源');
+    renderSearchFilters();
+    $('searchHint').textContent = '当前没有可用的搜索源：可先在「设置」里配置代理 / 镜像，再点「刷新状态」重试。';
+    return;
+  }
+  sel.disabled = false;
+  btn.disabled = false;
+  for (const s of avail) {
     const o = document.createElement('option');
     o.value = s.id;
     o.textContent = s.label || s.id;
     sel.appendChild(o);
   }
+  const pick = avail.some((s) => s.id === prev) ? prev : avail[0].id;
+  sel.value = pick;
   renderSearchFilters();
 }
 
@@ -1249,7 +1295,11 @@ function renderSearchFilters() {
   const box = $('searchFilters');
   box.textContent = '';
   const src = sourceList.find((s) => s.id === $('searchSource').value);
-  if (!src) return;
+  if (!src) {
+    $('searchHint').textContent = '';
+    $('searchWithHashWrap').style.display = 'none';
+    return;
+  }
   $('searchHint').textContent = src.needsProxy ? '提示：这个源通常需要代理；可以在「设置」里填代理地址，或在源镜像里填自定义镜像。' : '';
   // 「nyaa 取 hash」只在切到 nyaa 源时出现
   $('searchWithHashWrap').style.display = src.id === 'nyaa' ? '' : 'none';
@@ -1287,7 +1337,18 @@ function renderSearchFilters() {
 async function doSearch() {
   const q = $('searchKeyword').value.trim();
   if (!q) { setMsg('searchMsg', '请输入关键词', true); return; }
-  const src = $('searchSource').value;
+  const sel = $('searchSource');
+  const src = sourceList.find((s) => s.id === sel.value);
+  if (!src || sel.disabled) {
+    setMsg('searchMsg', '当前没有可用的搜索源，请先配置网络 / 镜像并刷新状态', true);
+    return;
+  }
+  const st = statusData ? (statusData.sources || []).find((s) => s.id === src.id) : null;
+  if (statusData && (!st || !st.ok)) {
+    setMsg('searchMsg', `源「${src.label || src.id}」当前不可用，请刷新状态或换一个源`, true);
+    refreshStatus(true);
+    return;
+  }
   const filters = {};
   document.querySelectorAll('#searchFilters .filter-control').forEach((node) => {
     const v = String(node.value || '').trim();
@@ -1379,6 +1440,630 @@ function renderSearchOverlay() {
   }
 }
 
+/* ---- Agent（AI 交互，参照 DeepSeek 网页端：多轮对话 / 流式输出 / 深度思考 / 工具卡片 + 人工确认） ---- */
+
+const agent = {
+  settings: null,
+  chats: [],
+  conv: null,
+  runId: '',
+  streaming: false,
+  live: null,
+  pendingConfirms: new Map(),
+  renderPending: false,
+};
+
+const AGENT_TOOL_LABELS = {
+  mikan_status: '查看状态',
+  mikan_ops: '维护操作（配置 / 索引 / 媒体库 / 对齐）',
+  mikan_browse: '浏览蜜柑',
+  mikan_subscribe: '订阅字幕组',
+  mikan_unsubscribe: '取消订阅',
+  mikan_order: '加入点单',
+  mikan_resolve_names: '名称转换（查别名）',
+  mikan_check_updates: '检查订阅更新',
+  mikan_download: '直接下载',
+  mikan_mkv: '字幕 / 封面压制',
+  mikan_bili: 'B 站缓存转换',
+  source_search: '资源搜索',
+};
+
+function agentEscape(s) {
+  return String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function agentMaskSecrets(value, depth = 0) {
+  if (depth > 8) return value;
+  if (Array.isArray(value)) return value.map((v) => agentMaskSecrets(v, depth + 1));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = /password|passwd|secret|token|api[-_]?key|authorization/i.test(k) ? '***' : agentMaskSecrets(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function agentInlineMd(escaped) {
+  const ph = [];
+  const stash = (html) => { ph.push(html); return '\u0001' + (ph.length - 1) + '\u0001'; };
+  let s = String(escaped || '').replace(/`([^`\n]+)`/g, (m, c) => stash('<code>' + c + '</code>'));
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, t, u) => stash('<a href="' + u + '" data-href="' + u + '">' + t + '</a>'));
+  s = s.replace(/\u0001(\d+)\u0001/g, (m, i) => ph[Number(i)] || '');
+  return s;
+}
+
+function agentMarkdown(raw) {
+  const blocks = [];
+  const rest = String(raw || '').replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (m, lang, code) => {
+    blocks.push({ lang: lang || '', code });
+    return '\n@@AGENTCODE' + (blocks.length - 1) + '@@\n';
+  });
+  const lines = agentEscape(rest).split(/\r?\n/);
+  const out = [];
+  let list = null;
+  let para = [];
+  const flushPara = () => {
+    if (para.length) { out.push('<p>' + para.map(agentInlineMd).join('<br>') + '</p>'); para = []; }
+  };
+  const flushList = () => {
+    if (list) { out.push('<' + list.tag + '>' + list.items.map((it) => '<li>' + agentInlineMd(it) + '</li>').join('') + '</' + list.tag + '>'); list = null; }
+  };
+  for (const line of lines) {
+    const cm = line.match(/^@@AGENTCODE(\d+)@@$/);
+    if (cm) {
+      flushPara(); flushList();
+      const b = blocks[Number(cm[1])];
+      out.push('<pre class="agent-code"><code>' + agentEscape(b ? b.code : '') + '</code></pre>');
+      continue;
+    }
+    if (!line.trim()) { flushPara(); flushList(); continue; }
+    let m = line.match(/^(#{1,4})\s+(.*)$/);
+    if (m) {
+      flushPara(); flushList();
+      const lv = Math.min(4, m[1].length + 2);
+      out.push('<h' + lv + ' class="agent-h">' + agentInlineMd(m[2]) + '</h' + lv + '>');
+      continue;
+    }
+    m = line.match(/^\s*[-*]\s+(.*)$/);
+    if (m) {
+      flushPara();
+      if (!list || list.tag !== 'ul') { flushList(); list = { tag: 'ul', items: [] }; }
+      list.items.push(m[1]); continue;
+    }
+    m = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (m) {
+      flushPara();
+      if (!list || list.tag !== 'ol') { flushList(); list = { tag: 'ol', items: [] }; }
+      list.items.push(m[1]); continue;
+    }
+    if (list) { list.items[list.items.length - 1] += ' ' + line.trim(); continue; }
+    para.push(line);
+  }
+  flushPara(); flushList();
+  return out.join('');
+}
+
+function agentToolStatus(tc, resultMsg) {
+  if (resultMsg && resultMsg.meta) {
+    if (resultMsg.meta.denied) return ['已拒绝', 'denied'];
+    if (resultMsg.meta.ok) return ['完成', 'ok'];
+    return ['失败', 'fail'];
+  }
+  for (const p of agent.pendingConfirms.values()) if (p.toolCallId === tc.id) return ['等待确认', 'warn'];
+  return agent.streaming ? ['执行中…', 'pending'] : ['等待结果', 'pending'];
+}
+
+function agentToolCard(tc, resultMsg) {
+  const [statusText, statusCls] = agentToolStatus(tc, resultMsg);
+  const label = AGENT_TOOL_LABELS[tc.name] || tc.name;
+  let parsed = null;
+  try { parsed = JSON.parse(tc.arguments || '{}'); } catch { /* raw */ }
+  const argLine = JSON.stringify(agentMaskSecrets(parsed === null ? tc.arguments : parsed));
+  const card = el('div', 'agent-toolcard');
+  const det = document.createElement('details');
+  det.className = 'agent-tool-details';
+  const sum = document.createElement('summary');
+  sum.className = 'agent-tool-summary';
+  sum.innerHTML = '<span class="agent-tool-ico">🔧</span>'
+    + '<span class="agent-tool-name">' + agentEscape(label) + '</span>'
+    + '<span class="agent-tool-arg">' + agentEscape(argLine.length > 90 ? argLine.slice(0, 90) + '…' : argLine) + '</span>'
+    + '<span class="agent-tool-status ' + statusCls + '">' + agentEscape(statusText) + '</span>';
+  det.appendChild(sum);
+  const body = el('div', 'agent-tool-body');
+  body.appendChild(el('div', 'agent-tool-sub', '工具：' + tc.name + ' · 调用参数'));
+  const pre1 = el('pre', 'agent-tool-pre');
+  pre1.textContent = JSON.stringify(agentMaskSecrets(parsed === null ? { raw: tc.arguments } : parsed), null, 2);
+  body.appendChild(pre1);
+  if (resultMsg && resultMsg.meta && resultMsg.meta.preview) {
+    body.appendChild(el('div', 'agent-tool-sub', '执行结果'));
+    const pre2 = el('pre', 'agent-tool-pre');
+    pre2.textContent = resultMsg.meta.preview;
+    body.appendChild(pre2);
+  }
+  det.appendChild(body);
+  card.appendChild(det);
+  return card;
+}
+
+function agentAssistantRow(msg, toolResults) {
+  const row = el('div', 'agent-msg assistant');
+  row.appendChild(el('div', 'agent-avatar', '✦'));
+  const body = el('div', 'agent-body');
+  if (msg.error) {
+    const errBox = el('div', 'agent-error', '请求失败：' + msg.error);
+    body.appendChild(errBox);
+  } else {
+    if (msg.reasoning) {
+      const det = document.createElement('details');
+      det.className = 'agent-reasoning';
+      det.appendChild(el('summary', 'agent-reasoning-sum', '已深度思考'));
+      const rt = el('div', 'agent-reasoning-text', msg.reasoning);
+      rt.style.whiteSpace = 'pre-wrap';
+      det.appendChild(rt);
+      body.appendChild(det);
+    }
+    if (msg.content) {
+      const md = el('div', 'agent-md');
+      md.innerHTML = agentMarkdown(msg.content);
+      body.appendChild(md);
+    }
+    if (Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) body.appendChild(agentToolCard(tc, toolResults.get(tc.id)));
+    }
+  }
+  row.appendChild(body);
+  return row;
+}
+
+function agentConfirmCard(p) {
+  const card = el('div', 'agent-confirm');
+  card.appendChild(el('div', 'agent-confirm-title', '需要你确认：' + (AGENT_TOOL_LABELS[p.name] || p.name) + '（' + p.name + '）'));
+  card.appendChild(el('div', 'agent-confirm-desc', 'Agent 请求执行写操作。只有你点「允许执行」后才会真正改动数据；点「拒绝」不会改变任何东西。'));
+  const pre = document.createElement('pre');
+  pre.className = 'agent-confirm-args';
+  pre.textContent = JSON.stringify(agentMaskSecrets(p.args || {}), null, 2);
+  card.appendChild(pre);
+  const row = el('div', 'agent-confirm-btnrow');
+  const allow = el('button', 'btn primary small', '允许执行');
+  allow.type = 'button';
+  allow.addEventListener('click', () => agentRespondConfirm(p.id, true));
+  const deny = el('button', 'btn small', '拒绝');
+  deny.type = 'button';
+  deny.addEventListener('click', () => agentRespondConfirm(p.id, false));
+  row.appendChild(allow); row.appendChild(deny);
+  card.appendChild(row);
+  return card;
+}
+
+function renderAgentConversation() {
+  const box = $('agentMessages');
+  if (!box) return;
+  const conv = agent.conv;
+  const msgs = (conv && Array.isArray(conv.messages)) ? conv.messages : [];
+  const toolResults = new Map();
+  for (const m of msgs) if (m && m.role === 'tool') toolResults.set(m.tool_call_id, m);
+  box.textContent = '';
+  if (msgs.length === 0 && !agent.live) {
+    const empty = el('div', 'agent-empty');
+    empty.innerHTML = '<div class="agent-empty-logo">✦</div>'
+      + '<div class="agent-empty-title">我是 Agent，有什么可以帮你？</div>'
+      + '<div class="agent-empty-sub">搜番、看订阅更新、找资源、加点单、整理媒体库…都可以让我来做；涉及修改的操作会先请你确认。</div>';
+    const sugs = el('div', 'agent-sugs');
+    for (const t of ['今天订阅有哪些更新？', '帮我搜一部本季新番', '看看我的点单里有什么']) {
+      const b = el('button', 'agent-sug', t);
+      b.type = 'button';
+      b.addEventListener('click', () => { $('agentInput').value = t; $('agentInput').focus(); });
+      sugs.appendChild(b);
+    }
+    empty.appendChild(sugs);
+    box.appendChild(empty);
+  } else {
+    for (const m of msgs) {
+      if (!m || !m.role) continue;
+      if (m.role === 'user') {
+        const row = el('div', 'agent-msg user');
+        const bubble = el('div', 'agent-bubble user-bubble', m.content);
+        bubble.style.whiteSpace = 'pre-wrap';
+        row.appendChild(bubble);
+        box.appendChild(row);
+      } else if (m.role === 'assistant') {
+        box.appendChild(agentAssistantRow(m, toolResults));
+      }
+    }
+    if (agent.live) box.appendChild(agentAssistantRow(agent.live, toolResults));
+  }
+  for (const p of agent.pendingConfirms.values()) box.appendChild(agentConfirmCard(p));
+  box.scrollTop = box.scrollHeight;
+}
+
+function agentScheduleRender() {
+  if (agent.renderPending) return;
+  agent.renderPending = true;
+  requestAnimationFrame(() => {
+    agent.renderPending = false;
+    renderAgentConversation();
+  });
+}
+
+function setAgentNotice(text, isErr) {
+  const n = $('agentNotice');
+  if (!n) return;
+  n.textContent = text || '';
+  n.classList.toggle('error', Boolean(isErr));
+}
+
+function renderAgentModelLabel() {
+  const n = $('agentModelLabel');
+  if (!n) return;
+  const s = agent.settings;
+  if (!s) { n.textContent = '未配置模型'; n.title = ''; return; }
+  const base = String(s.baseUrl || '');
+  const local = /^http:\/\/(127\.0\.0\.1|localhost)/i.test(base);
+  if (!s.hasKey && !local) n.textContent = '未配置 Key · ' + (s.model || '未填模型');
+  else n.textContent = (s.model || '未填模型') + (s.toolsEnabled === false ? ' · 工具关闭' : '');
+  n.title = base;
+}
+
+function updateAgentButtons() {
+  const send = $('agentSendBtn');
+  const stop = $('agentStopBtn');
+  if (!send || !stop) return;
+  const busy = agent.streaming;
+  send.disabled = busy;
+  stop.classList.toggle('hidden', !busy);
+  const sel = $('agentConvSelect');
+  if (sel) sel.disabled = busy || agent.chats.length === 0;
+  $('agentNewBtn').disabled = busy;
+  $('agentDeleteBtn').disabled = busy || !agent.conv;
+}
+
+async function refreshAgentChats(selectId) {
+  let r;
+  try { r = await api.aiChatsList(); } catch { return; }
+  if (!r || !r.ok) return;
+  agent.chats = r.chats || [];
+  const sel = $('agentConvSelect');
+  if (!sel) return;
+  sel.textContent = '';
+  for (const c of agent.chats) {
+    const o = document.createElement('option');
+    o.value = c.id;
+    o.textContent = (c.title || '新对话') + (c.messageCount ? '' : '（空）');
+    sel.appendChild(o);
+  }
+  if (agent.chats.length === 0) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = '没有对话';
+    sel.appendChild(o);
+  }
+  if (selectId) sel.value = selectId;
+  else if (agent.conv) sel.value = agent.conv.id;
+}
+
+async function agentReloadConversation(id) {
+  if (!id) { agent.conv = null; renderAgentConversation(); return; }
+  const r = await api.aiChatGet(id);
+  if (r && r.ok) {
+    agent.conv = r.conversation;
+    agent.pendingConfirms.clear();
+    agent.live = null;
+    renderAgentConversation();
+    updateAgentButtons();
+  }
+}
+
+async function loadAgentSettings() {
+  try {
+    const r = await api.aiSettingsGet();
+    if (r && r.ok) { agent.settings = r.settings; renderAgentModelLabel(); }
+  } catch { /* ignore */ }
+}
+
+async function agentNewConversation() {
+  if (agent.streaming) { setAgentNotice('正在生成中，请先停止生成', true); return; }
+  const r = await api.aiChatCreate();
+  if (!r || !r.ok) { setAgentNotice((r && r.reason) || '新建对话失败', true); return; }
+  await refreshAgentChats(r.conversation.id);
+  await agentReloadConversation(r.conversation.id);
+  setAgentNotice('');
+  $('agentInput').focus();
+}
+
+async function agentDeleteConversation() {
+  if (agent.streaming) { setAgentNotice('正在生成中，请先停止生成', true); return; }
+  const conv = agent.conv;
+  if (!conv) return;
+  if (Array.isArray(conv.messages) && conv.messages.length > 0) {
+    if (!window.confirm('删除这个对话？删除后不可恢复。')) return;
+  }
+  const r = await api.aiChatDelete(conv.id);
+  if (!r || !r.ok) { setAgentNotice((r && r.reason) || '删除失败', true); return; }
+  agent.conv = null;
+  const list = await api.aiChatsList();
+  let target = list && list.ok && list.chats && list.chats[0] ? list.chats[0].id : '';
+  if (!target) {
+    const c = await api.aiChatCreate();
+    target = c && c.conversation ? c.conversation.id : '';
+  }
+  await refreshAgentChats(target);
+  await agentReloadConversation(target);
+  setAgentNotice('');
+}
+
+async function agentRespondConfirm(id, allow) {
+  let r;
+  try { r = await api.aiConfirm({ id, allow }); } catch (err) { r = { ok: false, reason: String(err) }; }
+  if (!r || !r.ok) { setAgentNotice((r && r.reason) || '确认失败', true); return; }
+  agent.pendingConfirms.delete(id);
+  agentScheduleRender();
+}
+
+async function agentSend() {
+  if (agent.streaming) return;
+  const input = $('agentInput');
+  const text = input.value.trim();
+  if (!text) return;
+  if (!agent.conv) { await agentNewConversation(); if (!agent.conv) return; }
+  const s = agent.settings || {};
+  const local = /^http:\/\/(127\.0\.0\.1|localhost)/i.test(s.baseUrl || '');
+  if (!s.baseUrl || !s.model || (!s.hasKey && !local)) {
+    setAgentNotice('请先点击「模型设置」配置 API 地址、Key 和模型', true);
+    openAgentSettings();
+    return;
+  }
+  setAgentNotice('');
+  input.value = '';
+  if (!Array.isArray(agent.conv.messages)) agent.conv.messages = [];
+  agent.conv.messages.push({ id: 'local_' + Date.now(), role: 'user', content: text });
+  agent.streaming = true;
+  agent.runId = '';
+  agent.live = null;
+  renderAgentConversation();
+  updateAgentButtons();
+  let r;
+  try { r = await api.aiSend({ convId: agent.conv.id, text }); } catch (err) { r = { ok: false, reason: err && err.message ? err.message : String(err) }; }
+  if (!r || !r.ok) {
+    agent.streaming = false;
+    agent.runId = '';
+    if (agent.conv) agent.conv.messages = (agent.conv.messages || []).filter((m) => !(m.id && String(m.id).startsWith('local_')));
+    setAgentNotice((r && r.reason) || '发送失败', true);
+    renderAgentConversation();
+    updateAgentButtons();
+    if (r && r.needSettings) openAgentSettings();
+    return;
+  }
+  if (agent.streaming && !agent.runId) agent.runId = r.runId;
+  updateAgentButtons();
+}
+
+function handleAiEvent(ev) {
+  if (!ev || !ev.type) return;
+  if (ev.type === 'chat-updated') { refreshAgentChats(ev.convId); return; }
+  if (!agent.conv || ev.convId !== agent.conv.id) return;
+  switch (ev.type) {
+    case 'assistant-start':
+      agent.streaming = true;
+      if (ev.runId) agent.runId = ev.runId;
+      agent.live = { id: ev.msgId, role: 'assistant', content: '', reasoning: '', tool_calls: [] };
+      agentScheduleRender();
+      updateAgentButtons();
+      break;
+    case 'delta':
+      if (agent.live && agent.live.id === ev.msgId) {
+        if (ev.kind === 'reasoning') agent.live.reasoning += (ev.text || '');
+        else agent.live.content += (ev.text || '');
+        agentScheduleRender();
+      }
+      break;
+    case 'assistant-complete':
+      if (ev.msg) {
+        const exists = agent.conv.messages.some((m) => m && m.id === ev.msg.id);
+        if (!exists) agent.conv.messages.push(ev.msg);
+      }
+      if (agent.live && ev.msg && agent.live.id === ev.msg.id) agent.live = null;
+      agentScheduleRender();
+      break;
+    case 'confirm-request':
+      agent.pendingConfirms.set(ev.id, ev);
+      setAgentNotice('Agent 请求执行写操作，请在下方确认');
+      agentScheduleRender();
+      break;
+    case 'confirm-resolved':
+      agent.pendingConfirms.delete(ev.id);
+      agentScheduleRender();
+      break;
+    case 'tool-result': {
+      for (const [id, p] of [...agent.pendingConfirms.entries()]) if (p.toolCallId === ev.toolCallId) agent.pendingConfirms.delete(id);
+      if (!agent.conv.messages.some((m) => m && m.role === 'tool' && m.tool_call_id === ev.toolCallId)) {
+        agent.conv.messages.push({
+          role: 'tool', id: 'live_tool_' + ev.toolCallId, tool_call_id: ev.toolCallId, name: ev.name,
+          meta: { ok: ev.ok, denied: ev.denied, preview: ev.preview },
+        });
+      }
+      agentScheduleRender();
+      break;
+    }
+    case 'error':
+      setAgentNotice(ev.message || '请求失败', true);
+      break;
+    case 'done': {
+      agent.streaming = false;
+      agent.runId = '';
+      agent.live = null;
+      agent.pendingConfirms.clear();
+      updateAgentButtons();
+      const cid = agent.conv ? agent.conv.id : '';
+      if (cid && ev.convId === cid) {
+        api.aiChatGet(cid).then((r) => {
+          if (r && r.ok && agent.conv && agent.conv.id === cid && !agent.streaming) {
+            agent.conv = r.conversation;
+            renderAgentConversation();
+          }
+        }).catch(() => {});
+        refreshAgentChats(cid);
+      }
+      // Agent 的写操作（经人工确认）可能改了订阅 / 点单 / 更新，刷新常用页面数据
+      try { refreshSubs(); refreshUpdates(); refreshOrder(); } catch { /* ignore */ }
+      if (ev.aborted) setAgentNotice('已停止生成');
+      else if (ev.ok) setAgentNotice('');
+      else setAgentNotice(ev.error || '生成失败', true);
+      break;
+    }
+    default: break;
+  }
+}
+
+async function openAgentSettings() {
+  await loadAgentSettings();
+  const s = agent.settings || {};
+  overlay.type = 'ai-settings';
+  overlay.data = null;
+  showOverlay();
+  overlayNotice('');
+  setOverlayTitle([{ text: '模型设置（OpenAI 兼容）', strong: true }]);
+  setOverlayBack(null);
+  const box = overlayContent();
+  box.textContent = '';
+  const makeField = (labelText, node) => {
+    const wrap = el('div', 'agent-field');
+    const lab = el('label', 'lbl', labelText);
+    wrap.appendChild(lab);
+    wrap.appendChild(node);
+    return wrap;
+  };
+  const sel = document.createElement('select');
+  sel.id = 'aiProviderSel'; sel.className = 'input';
+  for (const p of (s.presets || [])) {
+    const o = document.createElement('option'); o.value = p.id; o.textContent = p.label; sel.appendChild(o);
+  }
+  sel.value = s.provider || 'deepseek';
+  const base = document.createElement('input');
+  base.id = 'aiBaseUrl'; base.className = 'input'; base.value = s.baseUrl || '';
+  base.placeholder = '例如 https://api.deepseek.com/v1'; base.spellcheck = false;
+  const model = document.createElement('input');
+  model.id = 'aiModel'; model.className = 'input'; model.value = s.model || '';
+  model.placeholder = '例如 deepseek-chat'; model.spellcheck = false;
+  const key = document.createElement('input');
+  key.id = 'aiApiKey'; key.className = 'input'; key.type = 'password'; key.autocomplete = 'off'; key.spellcheck = false;
+  key.placeholder = s.hasKey ? '已保存（留空则保持不变）' : '请输入 API Key';
+  const proxy = document.createElement('input');
+  proxy.id = 'aiProxy'; proxy.className = 'input'; proxy.value = s.proxy || ''; proxy.spellcheck = false;
+  proxy.placeholder = '可选，例如 http://127.0.0.1:7890（访问 GPT / Gemini 时可能需要）';
+  const toolsRow = el('label', 'lbl agent-toolsrow');
+  const toolsCb = document.createElement('input');
+  toolsCb.type = 'checkbox'; toolsCb.id = 'aiToolsEnabled'; toolsCb.checked = s.toolsEnabled !== false;
+  toolsRow.appendChild(toolsCb);
+  toolsRow.appendChild(el('span', '', ' 允许 Agent 调用工具（需要模型支持 function calling；纯推理模型可关闭）'));
+  box.appendChild(makeField('服务商预设', sel));
+  box.appendChild(makeField('API 地址（Base URL，支持任意 OpenAI 兼容接口）', base));
+  box.appendChild(makeField('模型名', model));
+  box.appendChild(makeField('API Key', key));
+  box.appendChild(makeField('代理（可选）', proxy));
+  box.appendChild(makeField('工具', toolsRow));
+  const btns = el('div', 'action-bar');
+  const testBtn = el('button', 'btn small', '测试连接'); testBtn.type = 'button'; testBtn.id = 'aiTestBtn';
+  const saveBtn = el('button', 'btn primary small', '保存'); saveBtn.type = 'button'; saveBtn.id = 'aiSaveBtn';
+  btns.appendChild(testBtn); btns.appendChild(saveBtn);
+  box.appendChild(btns);
+  const msg = el('div', 'msg', '');
+  msg.id = 'aiCfgMsg';
+  box.appendChild(msg);
+  box.appendChild(el('p', 'hint', 'API Key 只保存在本机（Windows 上用系统凭据加密），不会回传页面、不会写入对话记录或日志。'));
+  const collect = () => ({
+    provider: sel.value, baseUrl: base.value.trim(), model: model.value.trim(),
+    apiKey: key.value.trim(), proxy: proxy.value.trim(), toolsEnabled: toolsCb.checked,
+  });
+  sel.addEventListener('change', () => {
+    const p = (s.presets || []).find((x) => x.id === sel.value);
+    if (p) { if (p.baseUrl) base.value = p.baseUrl; if (p.model) model.value = p.model; }
+  });
+  testBtn.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    msg.classList.remove('error');
+    msg.textContent = '测试中…';
+    try {
+      const rr = await api.aiSettingsTest(collect());
+      msg.textContent = (rr && rr.ok) ? (rr.message || '连接成功') : ((rr && rr.reason) || '连接失败');
+      msg.classList.toggle('error', !(rr && rr.ok));
+    } catch (err) {
+      msg.textContent = '测试失败：' + (err && err.message ? err.message : String(err));
+      msg.classList.add('error');
+    } finally { testBtn.disabled = false; }
+  });
+  saveBtn.addEventListener('click', async () => {
+    const form = collect();
+    if (form.apiKey === '') delete form.apiKey;
+    saveBtn.disabled = true;
+    try {
+      const rr = await api.aiSettingsSave(form);
+      if (rr && rr.ok) {
+        agent.settings = rr.settings;
+        renderAgentModelLabel();
+        closeOverlay();
+        setAgentNotice('模型设置已保存');
+      } else {
+        msg.textContent = (rr && rr.reason) || '保存失败';
+        msg.classList.add('error');
+      }
+    } catch (err) {
+      msg.textContent = '保存失败：' + (err && err.message ? err.message : String(err));
+      msg.classList.add('error');
+    } finally { saveBtn.disabled = false; }
+  });
+}
+
+async function initAgent() {
+  $('agentSendBtn').addEventListener('click', agentSend);
+  $('agentStopBtn').addEventListener('click', async () => {
+    if (!agent.runId) return;
+    setAgentNotice('正在停止…');
+    try { await api.aiStop(agent.runId); } catch { /* ignore */ }
+  });
+  $('agentNewBtn').addEventListener('click', agentNewConversation);
+  $('agentDeleteBtn').addEventListener('click', agentDeleteConversation);
+  $('agentSettingsBtn').addEventListener('click', openAgentSettings);
+  $('agentConvSelect').addEventListener('change', async (e) => {
+    if (agent.streaming) { setAgentNotice('正在生成中，请先停止生成', true); e.target.value = agent.conv ? agent.conv.id : ''; return; }
+    setAgentNotice('');
+    await agentReloadConversation(e.target.value);
+  });
+  $('agentInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); agentSend(); }
+  });
+  $('agentMessages').addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[data-href]') : null;
+    if (a) {
+      e.preventDefault();
+      const href = a.getAttribute('data-href') || '';
+      if (/^https?:\/\//i.test(href) && typeof api.openExternal === 'function') api.openExternal(href);
+    }
+  });
+  api.onAiEvent(handleAiEvent);
+  await loadAgentSettings();
+  if (agent.settings && !agent.settings.hasKey && !/^http:\/\/(127\.0\.0\.1|localhost)/i.test(agent.settings.baseUrl || '')) {
+    setAgentNotice('还没有配置模型：点击右上角「模型设置」填写 API 地址、Key 和模型');
+  }
+  const list = await api.aiChatsList();
+  if (list && list.ok) {
+    agent.chats = list.chats || [];
+    let target = agent.chats[0] ? agent.chats[0].id : '';
+    if (!target) {
+      const c = await api.aiChatCreate();
+      target = c && c.conversation ? c.conversation.id : '';
+    }
+    await refreshAgentChats(target);
+    await agentReloadConversation(target);
+  }
+  renderAgentModelLabel();
+  updateAgentButtons();
+}
+
+
 /* ---- 点单 ---- */
 
 async function addToOrder(it) {
@@ -1400,6 +2085,7 @@ async function refreshOrder() {
     const r = await api.orderGet();
     if (!r || !r.ok) return;
     const items = r.items || [];
+    setSubCount('orderCountBadge', items.length, true);
     const box = $('orderList');
     box.textContent = '';
     $('orderConfirmBtn').disabled = items.length === 0;
@@ -1442,10 +2128,173 @@ async function doOrderConfirm() {
     }
     setMsg('orderMsg', r.ok ? `已提交 ${r.added} / ${r.total} 个到下载器` : (r.reason || '提交失败'), !r.ok);
     refreshOrder();
+    refreshDownloadTasks();
+    if (r.ok && String((state.config || {}).downloader || '').toLowerCase() === 'builtin') switchOrderSub('download');
   } catch (err) {
     setMsg('orderMsg', '提交失败：' + (err && err.message ? err.message : err), true);
   }
 }
+
+/* ---- 内置 aria2c 下载任务（合并进「点单下载」页） ---- */
+
+function fmtSpeed(n) {
+  const v = Number(n) || 0;
+  if (v <= 0) return '0 B/s';
+  return fmtBytes(v) + '/s';
+}
+
+function dlBadgeCls(t) {
+  if (t.rawStatus === 'complete') return 'ok';
+  if (t.rawStatus === 'error') return t.errorCode === '13' ? 'warn' : 'bad';
+  if (t.rawStatus === 'paused') return 'warn';
+  return 'active';
+}
+
+function renderDownloadTaskRow(t) {
+  const row = el('div', 'dl-task');
+  const head = el('div', 'dl-task-head');
+  const name = el('div', 'dl-task-name', t.name || '获取元数据中…');
+  name.title = t.name || '';
+  head.appendChild(name);
+  head.appendChild(el('span', 'dl-badge ' + dlBadgeCls(t), t.statusLabel || t.rawStatus || ''));
+  row.appendChild(head);
+
+  const bar = el('div', 'dl-bar');
+  const fill = el('div', 'dl-bar-fill');
+  fill.style.width = Math.max(0, Math.min(100, Number(t.progress) || 0)) + '%';
+  if (t.rawStatus === 'complete') fill.classList.add('complete');
+  if (t.rawStatus === 'error') fill.classList.add(t.errorCode === '13' ? 'warn' : 'error');
+  bar.appendChild(fill);
+  row.appendChild(bar);
+
+  const meta = [];
+  if (Number(t.totalLength) > 0) meta.push(`${fmtBytes(t.completedLength)} / ${fmtBytes(t.totalLength)}（${t.progress}%）`);
+  else if (Number(t.completedLength) > 0) meta.push(`已下载 ${fmtBytes(t.completedLength)}`);
+  if (t.rawStatus === 'active') {
+    meta.push(fmtSpeed(t.downloadSpeed));
+    meta.push(`连接 ${t.connections || 0} · 做种 ${t.numSeeders || 0}`);
+  } else if (t.rawStatus === 'complete') {
+    meta.push('已完成（不自动做种）');
+  } else if (t.rawStatus === 'error') {
+    meta.push(t.errorMessage || ('aria2 下载出错' + (t.errorCode ? '（错误码 ' + t.errorCode + '）' : '')));
+  } else if (t.rawStatus === 'paused') {
+    meta.push('已暂停');
+  } else if (t.rawStatus === 'waiting') {
+    meta.push('排队等待');
+  }
+  row.appendChild(el('div', 'dl-task-meta', meta.join(' · ')));
+  const dirEl = el('div', 'pair-meta dl-task-dir', t.dir || '');
+  dirEl.title = t.dir || '';
+  row.appendChild(dirEl);
+
+  const acts = el('div', 'dl-task-actions');
+  const mkBtn = (label, cls, fn) => {
+    const b = el('button', 'btn small ' + (cls || ''), label);
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const r = await fn();
+        if (r && r.ok === false) setMsg('dlTaskMsg', r.reason || r.message || '操作失败', true);
+        else { setMsg('dlTaskMsg', ''); await refreshDownloadTasks(); }
+      } catch (err) {
+        setMsg('dlTaskMsg', err && err.message ? err.message : String(err), true);
+      } finally { b.disabled = false; }
+    });
+    return b;
+  };
+  if (t.rawStatus === 'active' || t.rawStatus === 'waiting') acts.appendChild(mkBtn('暂停', '', () => api.downloaderPause(t.gid)));
+  if (t.rawStatus === 'paused') acts.appendChild(mkBtn('继续', '', () => api.downloaderResume(t.gid)));
+  acts.appendChild(mkBtn('打开目录', '', () => api.downloaderOpenFolder(t.gid)));
+  acts.appendChild(mkBtn('移除', 'ghost', () => api.downloaderRemove(t.gid)));
+  row.appendChild(acts);
+  return row;
+}
+
+function renderDownloadTasks(r) {
+  const chip = $('dlEngineChip');
+  const sum = $('dlTaskSummary');
+  const list = $('dlTaskList');
+  if (!chip || !list) return;
+  list.textContent = '';
+  if (!r || !r.ok) {
+    setSubCount('dlCountBadge', 0, true);
+    chip.textContent = 'aria2c 不可用';
+    chip.className = 'chip bad';
+    sum.textContent = '';
+    setMsg('dlTaskMsg', (r && r.reason) || '获取下载任务失败', true);
+    return;
+  }
+  setMsg('dlTaskMsg', '');
+  if (!r.builtin) {
+    setSubCount('dlCountBadge', 0, true);
+    chip.textContent = '外部下载器：' + (r.type === 'qbittorrent' ? 'qBittorrent' : (r.type === 'bitcomet' ? 'BitComet' : (r.type || '—')));
+    chip.className = 'chip';
+    sum.textContent = '';
+    list.appendChild(el('p', 'hint', '当前下载器不是内置 aria2c。到「设置 → 下载器」选择「内置（aria2c）」并保存后，任务会显示在这里；选择 BitComet / qBittorrent 时任务请在对应下载器里查看。'));
+    return;
+  }
+  const info = r.info || {};
+  chip.textContent = info.ok ? `aria2c ${info.version || ''} ✓`.trim() : `aria2c ✗ ${info.reason || '未就绪'}`;
+  chip.className = 'chip ' + (info.ok ? 'ok' : 'bad');
+  chip.title = info.ok ? (r.engine && r.engine.running ? '内置 aria2c 运行中' : '') : (info.reason || '');
+  const tasks = r.tasks || [];
+  const pending = tasks.filter((t) => t.rawStatus === 'active' || t.rawStatus === 'waiting' || t.rawStatus === 'paused').length;
+  setSubCount('dlCountBadge', pending, true);
+  sum.textContent = tasks.length ? `共 ${tasks.length} 个任务 · 进行中/等待 ${pending}` : '';
+  if (!tasks.length) {
+    list.appendChild(el('p', 'hint', '还没有下载任务。在点单里点「确认下载」或直接下载后，任务会出现在这里。'));
+    return;
+  }
+  for (const t of tasks) list.appendChild(renderDownloadTaskRow(t));
+}
+
+let orderSubTab = 'order';
+
+function setSubCount(id, n, hideZero) {
+  const node = $(id);
+  if (!node) return;
+  const v = Number(n) || 0;
+  node.textContent = v > 99 ? '99+' : String(v);
+  node.classList.toggle('hidden', Boolean(hideZero) && v <= 0);
+}
+
+function switchOrderSub(sub, opts = {}) {
+  const target = sub === 'download' ? 'download' : 'order';
+  orderSubTab = target;
+  const orderPane = $('orderSubOrder');
+  const dlPane = $('orderSubDownload');
+  if (orderPane) orderPane.classList.toggle('hidden', target !== 'order');
+  if (dlPane) dlPane.classList.toggle('hidden', target !== 'download');
+  document.querySelectorAll('#orderSubtabs .subtab').forEach((btn) => btn.classList.toggle('active', btn.dataset.sub === target));
+  const meta = $('orderSubMeta');
+  if (meta) meta.textContent = target === 'download' ? '内置 aria2c 下载进度' : '核对要提交下载的资源';
+  if (opts.noRefresh) return;
+  if (target === 'download') refreshDownloadTasks();
+  else refreshOrder();
+}
+let dlTasksBusy = false;
+async function refreshDownloadTasks() {
+  if (dlTasksBusy) return;
+  dlTasksBusy = true;
+  try {
+    const r = await api.downloaderTasks();
+    renderDownloadTasks(r);
+  } catch (err) {
+    renderDownloadTasks({ ok: false, builtin: true, reason: err && err.message ? err.message : String(err) });
+  } finally {
+    dlTasksBusy = false;
+  }
+}
+
+$('dlTaskRefreshBtn').addEventListener('click', () => refreshDownloadTasks());
+setInterval(() => {
+  if (document.hidden) return;
+  const pane = $('tab-order');
+  const subPane = $('orderSubDownload');
+  if (pane && !pane.classList.contains('hidden') && subPane && !subPane.classList.contains('hidden')) refreshDownloadTasks();
+}, 1500);
+
 
 /* ---- 媒体库 ---- */
 
@@ -1590,6 +2439,7 @@ $('searchSource').addEventListener('change', renderSearchFilters);
 $('searchBtn').addEventListener('click', doSearch);
 $('searchKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 $('orderRefreshBtn').addEventListener('click', refreshOrder);
+document.querySelectorAll('#orderSubtabs .subtab').forEach((btn) => btn.addEventListener('click', () => switchOrderSub(btn.dataset.sub)));
 $('orderConfirmBtn').addEventListener('click', doOrderConfirm);
 $('orderClearBtn').addEventListener('click', async () => { await api.orderClear(); refreshOrder(); });
 $('libPickBtn').addEventListener('click', async () => { const r = await api.pickFolder({ title: '选择媒体库目录', defaultPath: $('libPath').value || undefined }); if (r && r.ok && r.path) $('libPath').value = r.path; });
@@ -1597,6 +2447,40 @@ $('libDeployBtn').addEventListener('click', () => doMedia('deploy', false));
 $('libOrgDryBtn').addEventListener('click', () => doMedia('organize', false));
 $('libOrgApplyBtn').addEventListener('click', () => doMedia('organize', true));
 $('cfgSaveBtn').addEventListener('click', saveSettings);
+$('cfgExportBtn').addEventListener('click', async () => {
+  setMsg('cfgBackupMsg', '导出中…');
+  try {
+    const r = await api.exportConfigFile();
+    if (r && r.ok) setMsg('cfgBackupMsg', `已导出：${r.subscriptions} 个订阅、${r.mirrors} 项镜像 → ${r.path}`);
+    else if (r && !r.canceled) setMsg('cfgBackupMsg', r.reason || '导出失败', true);
+    else setMsg('cfgBackupMsg', '');
+  } catch (err) { setMsg('cfgBackupMsg', '导出失败：' + (err && err.message ? err.message : String(err)), true); }
+});
+$('cfgImportBtn').addEventListener('click', async () => {
+  if (!window.confirm('导入配置会合并订阅（同一字幕组水位取较大值，不删除已有订阅），并按文件覆盖镜像信息（空 = 自动 / 直连）。继续？')) return;
+  setMsg('cfgBackupMsg', '请选择配置文件…');
+  try {
+    const r = await api.importConfigFile();
+    if (r && r.ok) {
+      const s = r.subscriptions || {};
+      const m = r.mirrors || {};
+      setMsg('cfgBackupMsg', `导入完成：订阅新增 ${s.added || 0}、合并 ${s.merged || 0}、字幕组新增 ${s.addedGroups || 0}、镜像应用 ${m.applied || 0} 项；当前共 ${r.totalSubscriptions || 0} 个订阅`);
+      // 刷新设置 / 订阅 / 更新 / 点单与源状态
+      try {
+        const cfg = await api.getConfig();
+        if (cfg && cfg.ok) {
+          state.config = cfg.config || {};
+          fillSettings(state.config);
+          $('stagingPath').value = state.config.savePath || '';
+          $('biliPath').value = state.config.biliCachePath || '';
+          updateAutoCheckInfo();
+        }
+      } catch { /* ignore */ }
+      refreshSubs(); refreshUpdates(); refreshOrder(); refreshStatus(true);
+    } else if (r && !r.canceled) setMsg('cfgBackupMsg', r.reason || '导入失败', true);
+    else setMsg('cfgBackupMsg', '');
+  } catch (err) { setMsg('cfgBackupMsg', '导入失败：' + (err && err.message ? err.message : String(err)), true); }
+});
 $('cfgDownloaderTestBtn').addEventListener('click', async () => {
   setMsg('cfgDownloaderMsg', '检测中…');
   try {
@@ -1817,6 +2701,7 @@ api.onToolUpdateProgress((p) => {
     refreshSubs();
     refreshUpdates();
     refreshOrder();
+    initAgent().catch(() => {});
     api.sourcesList().then((r) => {
       if (r && r.ok) { sourceList = r.sources || []; renderSearchSourceOptions(); }
     }).catch(() => {});

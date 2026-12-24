@@ -23,11 +23,20 @@
 
 ## 7-Zip（7za.exe）
 
-- 文件：`app.asar.unpacked/node_modules/7zip-bin/win/x64/7za.exe`
+- 文件：`resources/bin/7za.exe`
 - 用途：仅在应用内更新内置工具时解压下载包，不参与视频/字幕处理
 - 版本：7-Zip 21.07（7zip-bin 5.2.0 内置）
 - 许可：GNU LGPL（含部分代码的 unRAR license restriction）——全文见 `7zip-LICENSE.txt`（https://www.7-zip.org/license.txt ）
 - 版权：Copyright (c) 1999-2025 Igor Pavlov（https://www.7-zip.org/ ）
+
+## aria2（aria2c.exe）
+
+- 文件：`../bin/aria2c.exe`
+- 版本：aria2 1.37.0（官方 Windows 64-bit build 1）
+- 许可：GNU General Public License v2 or later（GPLv2+）——全文见 `aria2-COPYING.txt`；OpenSSL 例外见 `aria2-LICENSE.OpenSSL.txt`
+- 版权：Copyright (c) 2006, 2019 Tatsuhiro Tsujikawa 及贡献者（https://github.com/aria2/aria2 ）
+- 对应源码：https://github.com/aria2/aria2/releases/tag/release-1.37.0 （源码获取 https://github.com/aria2/aria2 ）
+- 用途：内置 BT / 磁力下载引擎（仅桌面端，通过本机 127.0.0.1 RPC 由应用控制）
 
 ## 应用本体
 

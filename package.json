@@ -1,6 +1,6 @@
 {
   "name": "dsh-mikan",
-  "version": "0.4.3-beta.1",
+  "version": "0.4.3",
   "description": "Anime tracker for DeepSeek Harness: browse Mikan seasons, follow subgroups, search multiple sources (Mikan, nyaa, Anime Garden, Bangumi Moe, dmhy, ACG.RIP, AniBT), queue releases for confirmation, then organise a local media library.",
   "type": "module",
   "license": "MIT",

@@ -6,7 +6,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import electronUpdater from 'electron-updater';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -62,6 +63,92 @@ if (process.platform === 'win32') {
 const BASE_DIR = process.env.DSH_MIKAN_DESKTOP_DATA || path.join(app.getPath('appData'), 'dsh-mikan-desktop');
 app.setPath('userData', BASE_DIR);
 
+/* ================= 0.4.4 桌面端偏好：外观 / 更新 ================= */
+
+const UI_PREF_FILE = path.join(BASE_DIR, 'ui-prefs.json');
+const UPDATE_PREF_FILE = path.join(BASE_DIR, 'update-prefs.json');
+const UI_THEMES = ['default', 'midnight', 'sakura', 'mint', 'paper'];
+const UI_DEFAULTS = { theme: 'default', accent: '', background: '', bgFit: 'cover', bgBlur: 0, bgDim: 35, cardOpacity: 92 };
+const UI_BG_RE = /^ui-background\.(png|jpe?g|webp|gif|bmp)$/i;
+let uiPrefs = { ...UI_DEFAULTS };
+let updateSilentInstall = false;
+const UPDATER_CACHE_DIR = process.env.DSH_MIKAN_UPDATER_CACHE_DIR || path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'dsh-mikan-desktop-updater');
+
+function clampNum(v, min, max, def) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function sanitizeUiPrefs(raw = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  return {
+    theme: UI_THEMES.includes(r.theme) ? r.theme : 'default',
+    accent: /^#[0-9a-fA-F]{6}$/.test(String(r.accent || '')) ? String(r.accent).toLowerCase() : '',
+    background: typeof r.background === 'string' && UI_BG_RE.test(r.background) ? r.background : '',
+    bgFit: ['cover', 'contain', 'tile'].includes(r.bgFit) ? r.bgFit : 'cover',
+    bgBlur: clampNum(r.bgBlur, 0, 24, 0),
+    bgDim: clampNum(r.bgDim, 0, 80, 35),
+    cardOpacity: clampNum(r.cardOpacity, 40, 100, 92),
+  };
+}
+function loadUiPrefs() {
+  try { uiPrefs = sanitizeUiPrefs(JSON.parse(fs.readFileSync(UI_PREF_FILE, 'utf8'))); }
+  catch { uiPrefs = { ...UI_DEFAULTS }; }
+  if (uiPrefs.background && !fs.existsSync(path.join(BASE_DIR, uiPrefs.background))) uiPrefs.background = '';
+}
+function persistUiPrefs() {
+  try { fs.mkdirSync(BASE_DIR, { recursive: true }); fs.writeFileSync(UI_PREF_FILE, JSON.stringify(uiPrefs, null, 2), 'utf8'); } catch { /* ignore */ }
+}
+function uiPrefsPayload() {
+  const bg = uiPrefs.background && fs.existsSync(path.join(BASE_DIR, uiPrefs.background))
+    ? pathToFileURL(path.join(BASE_DIR, uiPrefs.background)).href : '';
+  return { ...uiPrefs, backgroundUrl: bg };
+}
+function removeUiBackgroundFiles() {
+  try {
+    for (const f of fs.readdirSync(BASE_DIR)) {
+      if (UI_BG_RE.test(f)) { try { fs.unlinkSync(path.join(BASE_DIR, f)); } catch { /* ignore */ } }
+    }
+  } catch { /* ignore */ }
+}
+function loadUpdatePrefs() {
+  try { const j = JSON.parse(fs.readFileSync(UPDATE_PREF_FILE, 'utf8')); updateSilentInstall = Boolean(j && j.silentInstall === true); }
+  catch { updateSilentInstall = false; }
+}
+function persistUpdatePrefs() {
+  try { fs.mkdirSync(BASE_DIR, { recursive: true }); fs.writeFileSync(UPDATE_PREF_FILE, JSON.stringify({ silentInstall: updateSilentInstall }), 'utf8'); } catch { /* ignore */ }
+}
+function updateCacheInfo() {
+  let bytes = 0; let files = 0; let exists = false;
+  try {
+    if (fs.existsSync(UPDATER_CACHE_DIR)) {
+      exists = true;
+      const walk = (dir) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const fp = path.join(dir, ent.name);
+          if (ent.isDirectory()) walk(fp);
+          else { try { bytes += fs.statSync(fp).size; files += 1; } catch { /* ignore */ } }
+        }
+      };
+      walk(UPDATER_CACHE_DIR);
+    }
+  } catch { /* ignore */ }
+  const protectedState = ['downloading', 'available', 'downloaded'].includes(appUpdateStatus.state);
+  return { ok: true, dir: UPDATER_CACHE_DIR, exists, bytes, files, clearable: !protectedState };
+}
+function clearUpdateCache() {
+  if (['downloading', 'available', 'downloaded'].includes(appUpdateStatus.state)) {
+    return { ok: false, reason: '更新正在下载或已下载待安装，暂不能清理更新缓存' };
+  }
+  const before = updateCacheInfo();
+  try {
+    if (fs.existsSync(UPDATER_CACHE_DIR)) fs.rmSync(UPDATER_CACHE_DIR, { recursive: true, force: true });
+  } catch (err) {
+    return { ok: false, reason: '清理更新缓存失败：' + zhError(err) };
+  }
+  return { ok: true, freedBytes: before.bytes, info: updateCacheInfo() };
+}
+
 // 单实例：已有实例（包括缩到托盘/最小化的）时，再次运行 exe 或桌面快捷方式
 // 不要开第二个进程，只把命令行交给原实例并唤起它的窗口。
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -98,6 +185,71 @@ function handle(channel, fn) {
 
 function registerIpc() {
   handle('app:info', () => ({ version: VERSION, dataDir, platform: process.platform }));
+
+  /* ---------- 无边框主窗口控制 ---------- */
+  ipcMain.on('window:minimize', () => { try { mainWindow?.minimize(); } catch { /* ignore */ } });
+  ipcMain.on('window:close', () => { try { mainWindow?.close(); } catch { /* ignore */ } });
+  handle('window:toggleMaximize', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: '主窗口不存在' };
+    if (mainWindow.isMaximized()) mainWindow.unmaximize(); else mainWindow.maximize();
+    return { ok: true, maximized: mainWindow.isMaximized() };
+  });
+  handle('window:isMaximized', () => ({ ok: true, maximized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()) }));
+
+  /* ---------- 外观（主题 / 背景） ---------- */
+  handle('ui:get', () => ({ ok: true, prefs: uiPrefsPayload() }));
+  handle('ui:set', async (_event, patch = {}) => {
+    const clean = patch && typeof patch === 'object' ? { ...patch } : {};
+    delete clean.background; delete clean.backgroundUrl;
+    uiPrefs = sanitizeUiPrefs({ ...uiPrefs, ...clean, background: uiPrefs.background });
+    persistUiPrefs();
+    return { ok: true, prefs: uiPrefsPayload() };
+  });
+  handle('ui:pickBackground', async () => {
+    try {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '选择背景图片', properties: ['openFile'],
+        filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }],
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: true, canceled: true, prefs: uiPrefsPayload() };
+      const src = r.filePaths[0];
+      const ext = path.extname(src).toLowerCase();
+      if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'].includes(ext)) return { ok: false, reason: '只支持 png / jpg / webp / gif / bmp 图片' };
+      const st = fs.statSync(src);
+      if (st.size > 30 * 1024 * 1024) return { ok: false, reason: '图片太大（最大 30 MB），请换一张小一点的图片' };
+      fs.mkdirSync(BASE_DIR, { recursive: true });
+      removeUiBackgroundFiles();
+      const name = 'ui-background' + ext;
+      fs.copyFileSync(src, path.join(BASE_DIR, name));
+      uiPrefs.background = name;
+      persistUiPrefs();
+      return { ok: true, prefs: uiPrefsPayload() };
+    } catch (err) {
+      return { ok: false, reason: '选择背景图片失败：' + zhError(err) };
+    }
+  });
+  handle('ui:clearBackground', () => {
+    removeUiBackgroundFiles();
+    uiPrefs.background = '';
+    persistUiPrefs();
+    return { ok: true, prefs: uiPrefsPayload() };
+  });
+  handle('ui:reset', () => {
+    removeUiBackgroundFiles();
+    uiPrefs = { ...UI_DEFAULTS };
+    persistUiPrefs();
+    return { ok: true, prefs: uiPrefsPayload() };
+  });
+
+  /* ---------- 应用更新偏好 / 缓存 ---------- */
+  handle('app:updatePrefsGet', () => ({ ok: true, silentInstall: updateSilentInstall }));
+  handle('app:updatePrefsSet', async (_event, patch = {}) => {
+    updateSilentInstall = Boolean(patch && patch.silentInstall);
+    persistUpdatePrefs();
+    return { ok: true, silentInstall: updateSilentInstall };
+  });
+  handle('app:updateCacheInfo', () => updateCacheInfo());
+  handle('app:updateCacheClear', () => clearUpdateCache());
 
   handle('config:get', async () => {
     const cfg = await service.loadConfig();
@@ -710,7 +862,7 @@ function registerIpc() {
       try { await aria2?.stop?.(); } catch { /* ignore */ }
       try { float?.destroy?.(); } catch { /* ignore */ }
       quitReady = true;
-      try { autoUpdater.quitAndInstall(); } catch (err) { console.error('[dsh-mikan] quitAndInstall failed:', err); }
+      try { autoUpdater.quitAndInstall(Boolean(updateSilentInstall), true); } catch (err) { console.error('[dsh-mikan] quitAndInstall failed:', err); }
     });
     return { ok: true };
   });
@@ -1002,6 +1154,7 @@ async function createWindow() {
     minWidth: 860,
     minHeight: 560,
     title: '追番助手',
+    frame: false,
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     webPreferences: {
@@ -1012,6 +1165,8 @@ async function createWindow() {
   });
   await mainWindow.loadFile(path.join(HERE, 'renderer', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('maximize', () => { try { mainWindow?.webContents.send('window:maximized', { maximized: true }); } catch { /* ignore */ } });
+  mainWindow.on('unmaximize', () => { try { mainWindow?.webContents.send('window:maximized', { maximized: false }); } catch { /* ignore */ } });
   // 关闭窗口 = 隐藏到托盘（仍在后台按间隔检查订阅）；真正退出走托盘菜单 / 应用退出
   mainWindow.on('close', (event) => {
     if (SMOKE || isQuitting) return;
@@ -1034,6 +1189,8 @@ if (gotSingleInstanceLock) {
 }
 
 if (gotSingleInstanceLock) app.whenReady().then(async () => {
+  loadUiPrefs();
+  loadUpdatePrefs();
   initService();
   initAi({
     baseDir: BASE_DIR, service,
@@ -1052,11 +1209,22 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
     getAria2: () => aria2,
     service,
     openMain: (tab) => openMainWithTab(tab),
+    openAgentSettings: () => {
+      openMainWithTab('agent');
+      setTimeout(() => { try { mainWindow?.webContents.send('app:open-agent-settings', {}); } catch { /* ignore */ } }, 260);
+    },
     showWindowMenu: (win) => {
       try { Menu.buildFromTemplate(appContextMenuTemplate(true)).popup({ window: win }); } catch { /* ignore */ }
     },
     onEnabledChange: (enabled) => { try { sendToWindow('float:enabled', { enabled: Boolean(enabled) }); } catch { /* ignore */ } },
   });
+  // 0.4.4：更新安装完成并重启后，自动清理旧更新缓存（仅打包版；下载/检查状态时不动）
+  if (!SMOKE && app.isPackaged) {
+    const t = setTimeout(() => {
+      try { if (['idle', 'checking', 'not-available', 'error'].includes(appUpdateStatus.state)) clearUpdateCache(); } catch { /* ignore */ }
+    }, 2500);
+    t.unref?.();
+  }
   if (SMOKE) {
     await new Promise((r) => setTimeout(r, 1200));
     const probe = await mainWindow.webContents.executeJavaScript(`(async () => {
@@ -1576,6 +1744,119 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
         console.log('DSH_MIKAN_SMOKE_ARIA2QUIT ' + JSON.stringify({ add: res, sessionFile: path.join(BASE_DIR, 'aria2.session'), tasks: tasks.map((t) => ({ gid: t.gid, status: t.rawStatus, completed: t.completedLength, total: t.totalLength })) }));
         srv.unref();
       } catch (err) { console.error('[dsh-mikan] smoke extra(aria2QuitSession) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'ui044') {
+      try {
+        const fsmod = await import('node:fs');
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const evalMain = (code) => mainWindow.webContents.executeJavaScript(code);
+        await sleep(400);
+        // 更新下载中时缓存不可清理
+        appUpdateStatus.state = 'downloading';
+        const guard = await evalMain(`(async () => ({ info: await window.dshMikan.appUpdateCacheInfo(), clear: await window.dshMikan.appUpdateCacheClear() }))()`);
+        appUpdateStatus.state = 'idle';
+        const stage1 = await evalMain(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const out = {};
+          document.querySelector('#tabs .tab[data-tab="agent"]').click();
+          await sleep(650);
+          out.onboardVisible = !document.getElementById('agentOnboard').classList.contains('hidden');
+          out.onboardText = (document.getElementById('agentOnboard').innerText || '').slice(0, 140);
+          out.agentPlaceholder = document.getElementById('agentInput').placeholder;
+          document.querySelector('#tabs .tab[data-tab="settings"]').click();
+          await sleep(450);
+          document.querySelector('#uiThemeList .theme-swatch[data-theme="midnight"]').click();
+          await sleep(350);
+          out.theme = document.documentElement.dataset.theme;
+          out.accentMidnight = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          const ai = document.getElementById('uiAccent');
+          ai.value = '#22aa88';
+          ai.dispatchEvent(new Event('input', { bubbles: true }));
+          ai.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep(400);
+          out.customAccent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          const fit = document.getElementById('uiBgFit');
+          fit.value = 'tile'; fit.dispatchEvent(new Event('change', { bubbles: true }));
+          for (const [id, val] of [['uiBgBlur', '8'], ['uiBgDim', '55'], ['uiCardOpacity', '72']]) {
+            const n = document.getElementById(id); n.value = val;
+            n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await sleep(400);
+          out.titlebar = Boolean(document.getElementById('titlebar'));
+          out.titlebarHeight = getComputedStyle(document.getElementById('titlebar')).height;
+          out.titlebarDrag = getComputedStyle(document.getElementById('titlebar')).getPropertyValue('-webkit-app-region') || getComputedStyle(document.getElementById('titlebar')).webkitAppRegion || '';
+          const mx1 = await window.dshMikan.windowToggleMaximize(); await sleep(250);
+          const mxs1 = await window.dshMikan.windowIsMaximized();
+          const mx2 = await window.dshMikan.windowToggleMaximize(); await sleep(250);
+          const mxs2 = await window.dshMikan.windowIsMaximized();
+          out.max = { mx1, mxs1, mx2, mxs2 };
+          const up1 = await window.dshMikan.appUpdatePrefsSet({ silentInstall: true });
+          const up2 = await window.dshMikan.appUpdatePrefsGet();
+          out.silent = { set: up1.silentInstall, get: up2.silentInstall };
+          out.cacheBefore = await window.dshMikan.appUpdateCacheInfo();
+          out.clearIdle = await window.dshMikan.appUpdateCacheClear();
+          await sleep(200);
+          out.cacheAfter = await window.dshMikan.appUpdateCacheInfo();
+          return out;
+        })()`);
+        const float1 = await float.state.panelWin.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          document.querySelector('.ftabbtn[data-tab="chat"]').click();
+          await sleep(800);
+          const tip = document.getElementById('chatMsgs');
+          return { text: (tip.innerText || '').slice(0, 180), hasBtn: [...tip.querySelectorAll('button')].some((b) => (b.textContent || '').includes('模型设置')), inputDisabled: document.getElementById('chatInput').disabled, placeholder: document.getElementById('chatInput').placeholder };
+        })()`);
+        // 模拟选中背景图片（真实场景由「选择图片…」文件对话框完成同一份复制/保存逻辑）
+        fsmod.writeFileSync(path.join(BASE_DIR, 'ui-background.png'), fsmod.readFileSync(path.join(ROOT, 'assets', 'mikan.png')));
+        uiPrefs.background = 'ui-background.png'; persistUiPrefs();
+        // 配置 Agent（本地地址无需 Key），随后重载页面验证持久化 / 引导消失
+        await evalMain(`window.dshMikan.aiSettingsSave({ provider: 'custom', baseUrl: 'http://127.0.0.1:1/v1', model: 'mock', toolsEnabled: true })`);
+        mainWindow.reload();
+        await sleep(2800);
+        const stage2 = await evalMain(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const out = {};
+          out.theme = document.documentElement.dataset.theme;
+          out.accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          out.bgImage = getComputedStyle(document.getElementById('uiBg')).backgroundImage;
+          out.bgSize = getComputedStyle(document.documentElement).getPropertyValue('--bg-size').trim();
+          out.bgRepeat = getComputedStyle(document.documentElement).getPropertyValue('--bg-repeat').trim();
+          out.bgBlur = getComputedStyle(document.documentElement).getPropertyValue('--bg-blur').trim();
+          out.bgDim = getComputedStyle(document.documentElement).getPropertyValue('--bg-dim').trim();
+          out.cardOpacity = getComputedStyle(document.documentElement).getPropertyValue('--card-opacity').trim();
+          out.bgName = document.getElementById('uiBgName').textContent;
+          out.fit = document.getElementById('uiBgFit').value;
+          out.blurRange = document.getElementById('uiBgBlur').value;
+          out.dimRange = document.getElementById('uiBgDim').value;
+          out.opacityRange = document.getElementById('uiCardOpacity').value;
+          out.accentInput = document.getElementById('uiAccent').value;
+          out.silentChecked = document.getElementById('cfgUpdateSilent').checked;
+          out.agentOnboardHidden = document.getElementById('agentOnboard').classList.contains('hidden');
+          out.cacheText = document.getElementById('appUpdateCacheInfo').textContent;
+          document.querySelector('#tabs .tab[data-tab="agent"]').click();
+          await sleep(650);
+          out.agentOnboardHiddenAfterTab = document.getElementById('agentOnboard').classList.contains('hidden');
+          out.agentPlaceholder = document.getElementById('agentInput').placeholder;
+          document.querySelector('#tabs .tab[data-tab="settings"]').click();
+          await sleep(350);
+          return out;
+        })()`);
+        const float2 = await float.state.panelWin.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          document.querySelector('.ftabbtn[data-tab="messages"]').click();
+          await sleep(200);
+          document.querySelector('.ftabbtn[data-tab="chat"]').click();
+          await sleep(850);
+          return { inputDisabled: document.getElementById('chatInput').disabled, placeholder: document.getElementById('chatInput').placeholder, onboarding: (document.getElementById('chatMsgs').innerText || '').includes('还没配置 Agent 模型'), panelTheme: getComputedStyle(document.documentElement).getPropertyValue('--float-accent').trim() };
+        })()`);
+        const files = {
+          ui: fsmod.existsSync(path.join(BASE_DIR, 'ui-prefs.json')) ? JSON.parse(fsmod.readFileSync(path.join(BASE_DIR, 'ui-prefs.json'), 'utf8')) : null,
+          update: fsmod.existsSync(path.join(BASE_DIR, 'update-prefs.json')) ? JSON.parse(fsmod.readFileSync(path.join(BASE_DIR, 'update-prefs.json'), 'utf8')) : null,
+          bgExists: fsmod.existsSync(path.join(BASE_DIR, 'ui-background.png')),
+          cacheDirGone: !fsmod.existsSync(UPDATER_CACHE_DIR),
+        };
+        console.log('DSH_MIKAN_SMOKE_UI044 ' + JSON.stringify({ guard, stage1, float1, stage2, float2, files }));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(ui044) failed:', err?.message || err); }
     }
     if (process.env.DSH_MIKAN_SMOKE_SHOT) {
       try {

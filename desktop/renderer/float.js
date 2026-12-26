@@ -14,6 +14,7 @@
   const state = {
     tab: 'messages', messages: [], conv: null, live: null, streaming: false, runId: '',
     pending: new Map(), chatLoading: false, chatRenderQueued: false, dlBusy: false,
+    aiSettings: null, aiConfigured: null,
   };
 
   const el = (tag, cls, text) => {
@@ -63,8 +64,8 @@
     if (tab === 'download') refreshDownloads();
     if (tab === 'messages') renderMessages();
     if (tab === 'chat') {
-      if (!state.conv && !state.streaming) loadChat();
-      if (notify && $('chatInput')) setTimeout(() => { try { $('chatInput').focus(); } catch { /* ignore */ } }, 40);
+      ensureFloatChatReady();
+      if (notify && $('chatInput') && state.aiConfigured !== false) setTimeout(() => { try { $('chatInput').focus(); } catch { /* ignore */ } }, 40);
     }
   }
 
@@ -73,6 +74,11 @@
     const side = (s === 'right' || s === 'top' || s === 'bottom') ? s : 'left';
     document.body.dataset.side = side;
     document.documentElement.style.setProperty('--tail', (Number(d && d.tail) || 60) + 'px');
+  }
+
+  function applyFloatTheme(d) {
+    const accent = /^#[0-9a-fA-F]{6}$/.test(String(d && d.accent || '')) ? String(d.accent) : '#f0a53a';
+    document.documentElement.style.setProperty('--float-accent', accent);
   }
 
   document.querySelectorAll('.ftabbtn').forEach((btn) => {
@@ -196,9 +202,34 @@
     const n = $('chatNotice');
     if (n) n.textContent = text || '';
   }
+  function aiConfiguredNow() {
+    const s = state.aiSettings || {};
+    const local = /^http:\/\/(127\.0\.0\.1|localhost)/i.test(s.baseUrl || '');
+    return Boolean(s.baseUrl && s.model && (s.hasKey || local));
+  }
+  async function loadFloatAiSettings() {
+    if (!api.aiSettingsGet) { state.aiConfigured = null; return; }
+    try {
+      const r = await api.aiSettingsGet();
+      if (r && r.ok) { state.aiSettings = r.settings; state.aiConfigured = aiConfiguredNow(); }
+    } catch { /* ignore */ }
+    renderChat();
+    updateChatButtons();
+  }
+  function ensureFloatChatReady() {
+    loadFloatAiSettings().then(() => {
+      if (state.aiConfigured !== false && !state.conv && !state.streaming) loadChat();
+    });
+  }
+
   function updateChatButtons() {
-    const send = $('chatSend'); const stop = $('chatStop');
-    if (send) send.disabled = state.streaming;
+    const send = $('chatSend'); const stop = $('chatStop'); const input = $('chatInput');
+    const notReady = state.aiConfigured === false;
+    if (send) send.disabled = state.streaming || notReady;
+    if (input) {
+      input.disabled = notReady;
+      input.placeholder = notReady ? '请先配置模型…' : '跟 Agent 说点什么…（Enter 发送）';
+    }
     if (stop) stop.classList.toggle('hidden', !state.streaming);
   }
   function chatBubble(role, text) { return el('div', 'fchat-msg ' + role, text); }
@@ -231,6 +262,15 @@
     if (!box) return;
     const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     box.textContent = '';
+    if (state.aiConfigured === false) {
+      const tip = hint('还没配置 Agent 模型。\n请先配置 API 地址、Key 和模型；写操作仍会在这里先请你确认。');
+      const btn = el('button', 'fbtn', '去模型设置');
+      btn.type = 'button';
+      btn.addEventListener('click', () => { try { api.floatOpenAgentSettings?.(); } catch { /* ignore */ } });
+      tip.appendChild(btn);
+      box.appendChild(tip);
+      return;
+    }
     const msgs = (state.conv && Array.isArray(state.conv.messages)) ? state.conv.messages : [];
     if (!msgs.length && !state.live && state.pending.size === 0) {
       box.appendChild(hint('和 Agent 聊聊：搜番、加点单、查更新、整理媒体库…\n写操作会先在这里弹出确认卡片，需要你点「允许执行」。'));
@@ -285,6 +325,8 @@
     const input = $('chatInput');
     const text = input.value.trim();
     if (!text) return;
+    if (state.aiConfigured === null) await loadFloatAiSettings();
+    if (state.aiConfigured === false) { setChatNotice('还没配置模型，请先点「去模型设置」配置'); return; }
     if (!state.conv) {
       await loadChat();
       if (!state.conv) { const c = await api.aiChatCreate(); if (c && c.ok) state.conv = c.conversation; }
@@ -388,9 +430,10 @@
     const tab = (d && d.tab) || 'messages';
     switchTabUI(tab, false);
     if (tab === 'download') refreshDownloads();
-    if (tab === 'chat' && !state.streaming) loadChat();
+    if (tab === 'chat') ensureFloatChatReady();
   });
   api.onFloatSide((d) => applySide(d));
+  if (api.onFloatTheme) api.onFloatTheme((d) => applyFloatTheme(d));
   api.onAiEvent(handleAiEvent);
 
   if (api.floatGetMessages) {

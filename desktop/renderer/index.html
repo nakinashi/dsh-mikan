@@ -8,6 +8,16 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <div id="uiBg" class="ui-bg" aria-hidden="true"></div>
+  <header class="titlebar" id="titlebar">
+    <img class="tb-icon" src="../../assets/icon-180.png" alt="" />
+    <span class="tb-title">追番助手</span>
+    <span class="tb-sub">dsh-mikan</span>
+    <span class="tb-spacer"></span>
+    <button class="tb-btn" id="winMinBtn" type="button" title="最小化" aria-label="最小化">—</button>
+    <button class="tb-btn" id="winMaxBtn" type="button" title="最大化" aria-label="最大化">□</button>
+    <button class="tb-btn close" id="winCloseBtn" type="button" title="关闭到托盘" aria-label="关闭">✕</button>
+  </header>
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
@@ -111,6 +121,15 @@
           <button id="agentSettingsBtn" class="btn small" type="button">模型设置</button>
         </div>
         <p class="hint">对话由你自己填写的 API 驱动（支持 OpenAI 兼容的 DeepSeek / 豆包 / Kimi / 千问 / GPT / Gemini 等）；只读查询自动执行，任何写操作都会先弹出确认，由你点「允许」后才会执行。</p>
+      </section>
+      <section id="agentOnboard" class="card agent-onboard hidden">
+        <div class="row">
+          <div class="grow">
+            <div class="agent-onboard-title">还没配置 Agent 模型</div>
+            <p class="hint">填入自己的 API 地址、Key 和模型名后就能开始对话；只读查询自动执行，写操作都会先请你确认。</p>
+          </div>
+          <button id="agentOnboardBtn" class="btn primary" type="button">去模型设置</button>
+        </div>
       </section>
       <section class="card agent-chat" id="agentChat">
         <div id="agentMessages" class="agent-messages"></div>
@@ -325,7 +344,15 @@
           <button id="appUpdateInstallBtn" class="btn accent hidden" type="button">重启并安装更新</button>
           <span id="appUpdateMsg" class="pair-meta"></span>
         </div>
-        <p class="hint">安装版会在后台自动检查并下载新版本（启动 20 秒后一次，之后每 6 小时一次），退出时自动安装；免装 zip 需手动换新包。发布到 GitHub Releases（带 latest.yml）之后才会检查到新版本。</p>
+        <div class="row" style="margin-top:10px">
+          <label class="lbl" for="cfgUpdateSilent" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="cfgUpdateSilent" type="checkbox"> 静默安装并自动重启（实验性，跳过安装向导）</label>
+          <span id="cfgUpdatePrefsMsg" class="msg inline-msg"></span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="appUpdateCacheClearBtn" class="btn ghost small" type="button">清理更新缓存</button>
+          <span id="appUpdateCacheInfo" class="pair-meta"></span>
+        </div>
+        <p class="hint">安装版会在后台自动检查并下载新版本（启动 20 秒后一次，之后每 6 小时一次），退出时自动安装；免装 zip 需手动换新包。发布到 GitHub Releases（带 latest.yml）之后才会检查到新版本。更新包缓存在 %LOCALAPPDATA%\dsh-mikan-desktop-updater，只保留当前一份 installer.exe；更新重装后会自动清理旧缓存，也可点上方按钮手动清理（下载中 / 待安装时不可清理）。</p>
       </section>
       <section class="card">
         <h2 class="h2">下载器</h2>
@@ -373,6 +400,37 @@
           <span id="cfgFloatMsg" class="msg inline-msg"></span>
         </div>
         <p class="hint">悬浮窗常驻桌面：鼠标悬停展开漫画对话框，左键单击固定 / 取消固定，双击打开主窗口，可拖动并记住位置；右键菜单可「隐藏悬浮窗」。关闭此开关后图标与对话框都会隐藏（消息仍会累计未读），重新勾选即可恢复。多显示器 / 不同 DPI 下会自动选择合适方向并调整气泡尾巴。</p>
+      </section>
+      <section class="card" id="uiAppearanceCard">
+        <div class="row">
+          <h2 class="h2">外观（颜色主题 / 背景）</h2>
+          <span id="uiPrefsMsg" class="msg inline-msg"></span>
+        </div>
+        <p class="hint" style="margin-top:0">即时生效、自动保存；只作用于桌面端，不参与配置导出。</p>
+        <div class="row" style="margin-top:8px">
+          <span class="lbl">颜色主题</span>
+          <div id="uiThemeList" class="theme-list"></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label class="lbl" for="uiAccent">自定义主色</label>
+          <input id="uiAccent" type="color" value="#f0a53a" />
+          <button id="uiAccentReset" class="btn ghost small" type="button">使用主题默认主色</button>
+          <span id="uiAccentHint" class="pair-meta"></span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <span class="lbl">背景图片</span>
+          <button id="uiPickBgBtn" class="btn small" type="button">选择图片…</button>
+          <button id="uiClearBgBtn" class="btn ghost small" type="button">清除背景</button>
+          <span id="uiBgName" class="pair-meta">未设置</span>
+          <button id="uiResetBtn" class="btn ghost small" type="button" style="margin-left:auto">恢复默认外观</button>
+        </div>
+        <div class="grid2" style="margin-top:8px">
+          <label class="field"><span class="lbl">背景填充方式</span><select id="uiBgFit" class="input"><option value="cover">铺满（cover）</option><option value="contain">适应（contain）</option><option value="tile">平铺（tile）</option></select></label>
+          <label class="field"><span class="lbl">背景模糊（0–24px）</span><input id="uiBgBlur" class="input" type="range" min="0" max="24" step="1"></label>
+          <label class="field"><span class="lbl">背景遮罩（0–80%）</span><input id="uiBgDim" class="input" type="range" min="0" max="80" step="1"></label>
+          <label class="field"><span class="lbl">卡片不透明度（40–100%）</span><input id="uiCardOpacity" class="input" type="range" min="40" max="100" step="1"></label>
+        </div>
+        <p class="hint">背景图片（png / jpg / webp / gif / bmp，最大 30 MB）会复制到桌面端应用数据目录，原图移走也不会丢；模糊 / 遮罩 / 卡片不透明度可调，保证文字清晰。悬浮窗气泡共用颜色主题。</p>
       </section>
       <section class="card">
         <h2 class="h2">工具路径（留空 = 自动，内置优先）</h2>

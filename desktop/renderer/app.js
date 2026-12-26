@@ -28,9 +28,32 @@ const state = {
 
 function setMsg(id, text, isError) {
   const node = $(id);
+  if (!node) return;
   node.textContent = text || '';
   node.classList.toggle('error', Boolean(isError));
 }
+
+/* ---------------- 无边框主窗口：自绘标题栏控制 ---------------- */
+
+function updateWindowMaxButton(maximized) {
+  const b = $('winMaxBtn');
+  if (!b) return;
+  b.textContent = maximized ? '❐' : '□';
+  b.title = maximized ? '还原' : '最大化';
+  b.setAttribute('aria-label', maximized ? '还原' : '最大化');
+}
+async function toggleWindowMaximize() {
+  try {
+    const r = await api.windowToggleMaximize?.();
+    if (r && r.ok) updateWindowMaxButton(Boolean(r.maximized));
+  } catch { /* ignore */ }
+}
+if ($('winMinBtn')) $('winMinBtn').addEventListener('click', () => { try { api.windowMinimize?.(); } catch { /* ignore */ } });
+if ($('winCloseBtn')) $('winCloseBtn').addEventListener('click', () => { try { api.windowClose?.(); } catch { /* ignore */ } });
+if ($('winMaxBtn')) $('winMaxBtn').addEventListener('click', toggleWindowMaximize);
+if ($('titlebar')) $('titlebar').addEventListener('dblclick', (e) => { if (e.target && e.target.closest && e.target.closest('.tb-btn')) return; toggleWindowMaximize(); });
+if (api.windowIsMaximized) api.windowIsMaximized().then((r) => { if (r && r.ok) updateWindowMaxButton(Boolean(r.maximized)); }).catch(() => {});
+if (api.onWindowMaximized) api.onWindowMaximized((d) => updateWindowMaxButton(Boolean(d && d.maximized)));
 
 /* ---------------- 顶部工具状态 ---------------- */
 
@@ -73,7 +96,7 @@ function switchTab(tab) {
   // 切回这些页面时刷新数据（Agent / 其他入口改过订阅、点单、更新后能看到最新状态）
   if (tab === 'order') { refreshOrder(); refreshDownloadTasks(); switchOrderSub(orderSubTab, { noRefresh: true }); }
   if (tab === 'follow') { refreshUpdates(); refreshSubs(); }
-  if (tab === 'settings') refreshFloatEnabled();
+  if (tab === 'settings') { refreshFloatEnabled(); refreshUpdatePrefs(); refreshUpdateCacheInfo(); }
 }
 document.querySelectorAll('#tabs .tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 if (api.onSwitchTab) {
@@ -1707,6 +1730,22 @@ function renderAgentModelLabel() {
   if (!s.hasKey && !local) n.textContent = '未配置 Key · ' + (s.model || '未填模型');
   else n.textContent = (s.model || '未填模型') + (s.toolsEnabled === false ? ' · 工具关闭' : '');
   n.title = base;
+  updateAgentOnboard();
+}
+
+function agentConfigured(s) {
+  const x = s || agent.settings || {};
+  const local = /^http:\/\/(127\.0\.0\.1|localhost)/i.test(x.baseUrl || '');
+  return Boolean(x.baseUrl && x.model && (x.hasKey || local));
+}
+
+function updateAgentOnboard() {
+  const box = $('agentOnboard');
+  if (!box) return;
+  const ok = agentConfigured(agent.settings);
+  box.classList.toggle('hidden', ok);
+  const input = $('agentInput');
+  if (input && !agent.streaming) input.placeholder = ok ? '给 Agent 发消息…（Enter 发送，Shift+Enter 换行）' : '请先配置模型，再开始对话';
 }
 
 function updateAgentButtons() {
@@ -2028,6 +2067,7 @@ async function initAgent() {
   $('agentNewBtn').addEventListener('click', agentNewConversation);
   $('agentDeleteBtn').addEventListener('click', agentDeleteConversation);
   $('agentSettingsBtn').addEventListener('click', openAgentSettings);
+  if ($('agentOnboardBtn')) $('agentOnboardBtn').addEventListener('click', openAgentSettings);
   $('agentConvSelect').addEventListener('change', async (e) => {
     if (agent.streaming) { setAgentNotice('正在生成中，请先停止生成', true); e.target.value = agent.conv ? agent.conv.id : ''; return; }
     setAgentNotice('');
@@ -2045,6 +2085,7 @@ async function initAgent() {
     }
   });
   api.onAiEvent(handleAiEvent);
+  if (api.onOpenAgentSettings) api.onOpenAgentSettings(() => { openAgentSettings(); });
   await loadAgentSettings();
   if (agent.settings && !agent.settings.hasKey && !/^http:\/\/(127\.0\.0\.1|localhost)/i.test(agent.settings.baseUrl || '')) {
     setAgentNotice('还没有配置模型：点击右上角「模型设置」填写 API 地址、Key 和模型');
@@ -2388,6 +2429,160 @@ async function doMedia(action, apply) {
 
 /* ---- 设置 ---- */
 
+/* ---- 外观：颜色主题 / 背景图片（0.4.4，桌面端独立保存） ---- */
+
+const UI_THEMES = [
+  { id: 'default', name: '默认深色', accent: '#f0a53a', dot: 'linear-gradient(135deg,#f0a53a,#0f1115)' },
+  { id: 'midnight', name: '午夜蓝', accent: '#6aa9ff', dot: 'linear-gradient(135deg,#6aa9ff,#0a1220)' },
+  { id: 'sakura', name: '樱粉', accent: '#ef91ae', dot: 'linear-gradient(135deg,#ffb3c8,#1a1217)' },
+  { id: 'mint', name: '薄荷', accent: '#4fc3a1', dot: 'linear-gradient(135deg,#7ee0c0,#0d1715)' },
+  { id: 'paper', name: '羊皮纸', accent: '#b8732a', dot: 'linear-gradient(135deg,#b8732a,#efe4cf)' },
+];
+let uiPrefs = null;
+
+function hexLuminance(hex) {
+  const h = String(hex || '').replace('#', '');
+  if (h.length !== 6) return 0.5;
+  const n = parseInt(h, 16);
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+}
+function lightenHex(hex, ratio = 0.22) {
+  const h = String(hex || '').replace('#', '');
+  if (h.length !== 6) return hex;
+  const n = parseInt(h, 16);
+  const mix = (c) => Math.round(c + (255 - c) * ratio);
+  return '#' + [mix((n >> 16) & 255), mix((n >> 8) & 255), mix(n & 255)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function applyUiPrefs(prefs) {
+  const p = prefs || {};
+  const theme = UI_THEMES.find((t) => t.id === p.theme) || UI_THEMES[0];
+  const root = document.documentElement;
+  root.dataset.theme = theme.id;
+  const accent = /^#[0-9a-fA-F]{6}$/.test(String(p.accent || '')) ? String(p.accent) : '';
+  const effectiveAccent = accent || theme.accent;
+  if (accent) {
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-2', lightenHex(accent, 0.22));
+    root.style.setProperty('--on-accent', hexLuminance(accent) > 0.55 ? '#101820' : '#ffffff');
+  } else {
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-2');
+    root.style.removeProperty('--on-accent');
+  }
+  const hasBg = Boolean(p.backgroundUrl);
+  if (hasBg) {
+    root.style.setProperty('--bg-image', `url("${String(p.backgroundUrl).replace(/"/g, '%22')}")`);
+    root.style.setProperty('--bg-size', p.bgFit === 'contain' ? 'contain' : (p.bgFit === 'tile' ? 'auto' : 'cover'));
+    root.style.setProperty('--bg-repeat', p.bgFit === 'tile' ? 'repeat' : 'no-repeat');
+    root.style.setProperty('--bg-blur', (Number(p.bgBlur) || 0) + 'px');
+    root.style.setProperty('--bg-dim', String((Number(p.bgDim) || 0) / 100));
+  } else {
+    root.style.setProperty('--bg-image', 'none');
+    root.style.setProperty('--bg-blur', '0px');
+    root.style.setProperty('--bg-dim', '0');
+  }
+  root.style.setProperty('--card-opacity', String(Math.max(0.4, Math.min(1, (Number(p.cardOpacity) || 100) / 100))));
+  // 悬浮窗气泡同步主题色
+  try { api.floatApplyTheme?.({ accent: effectiveAccent, dark: theme.id !== 'paper' }); } catch { /* ignore */ }
+  const accentInput = $('uiAccent');
+  if (accentInput) accentInput.value = accent || theme.accent;
+  const hint = $('uiAccentHint');
+  if (hint) hint.textContent = accent ? '已自定义主色' : '跟随主题默认';
+  const bgName = $('uiBgName');
+  if (bgName) bgName.textContent = hasBg ? (p.background || '已设置背景') : '未设置';
+  if ($('uiBgFit')) $('uiBgFit').value = p.bgFit || 'cover';
+  if ($('uiBgBlur')) $('uiBgBlur').value = Number(p.bgBlur) || 0;
+  if ($('uiBgDim')) $('uiBgDim').value = Number(p.bgDim) || 0;
+  if ($('uiCardOpacity')) $('uiCardOpacity').value = Number(p.cardOpacity) || 100;
+  document.querySelectorAll('#uiThemeList .theme-swatch').forEach((b) => b.classList.toggle('active', b.dataset.theme === theme.id));
+  const clearBtn = $('uiClearBgBtn');
+  if (clearBtn) clearBtn.disabled = !hasBg;
+}
+
+function renderThemeSwatches() {
+  const box = $('uiThemeList');
+  if (!box) return;
+  box.textContent = '';
+  for (const t of UI_THEMES) {
+    const b = el('button', 'theme-swatch');
+    b.type = 'button';
+    b.dataset.theme = t.id;
+    const dot = el('span', 'theme-dot');
+    dot.style.background = t.dot;
+    b.appendChild(dot);
+    b.appendChild(document.createTextNode(t.name));
+    b.addEventListener('click', () => { saveUiPrefs({ theme: t.id }); });
+    box.appendChild(b);
+  }
+}
+
+async function loadUiPrefs() {
+  if (!api.uiGetPrefs) return;
+  try {
+    const r = await api.uiGetPrefs();
+    if (r && r.ok) { uiPrefs = r.prefs; applyUiPrefs(uiPrefs); }
+  } catch { /* ignore */ }
+}
+
+async function saveUiPrefs(patch) {
+  if (!api.uiSetPrefs) return;
+  try {
+    const r = await api.uiSetPrefs(patch);
+    if (r && r.ok) { uiPrefs = r.prefs; applyUiPrefs(uiPrefs); setMsg('uiPrefsMsg', '已应用'); }
+    else setMsg('uiPrefsMsg', (r && r.reason) || '保存失败', true);
+  } catch (err) { setMsg('uiPrefsMsg', '保存失败：' + (err && err.message ? err.message : err), true); }
+}
+
+function previewUiPrefs(patch) {
+  if (!uiPrefs) return;
+  uiPrefs = { ...uiPrefs, ...patch };
+  applyUiPrefs(uiPrefs);
+}
+
+renderThemeSwatches();
+if ($('uiAccent')) {
+  $('uiAccent').addEventListener('input', () => { previewUiPrefs({ accent: $('uiAccent').value }); });
+  $('uiAccent').addEventListener('change', () => { saveUiPrefs({ accent: $('uiAccent').value }); });
+}
+if ($('uiAccentReset')) $('uiAccentReset').addEventListener('click', () => { saveUiPrefs({ accent: '' }); });
+if ($('uiPickBgBtn')) {
+  $('uiPickBgBtn').addEventListener('click', async () => {
+    try {
+      const r = await api.uiPickBackground?.();
+      if (r && r.ok) {
+        if (!r.canceled) { uiPrefs = r.prefs; applyUiPrefs(uiPrefs); setMsg('uiPrefsMsg', '背景已更新'); }
+      } else setMsg('uiPrefsMsg', (r && r.reason) || '选择背景失败', true);
+    } catch (err) { setMsg('uiPrefsMsg', '选择背景失败：' + (err && err.message ? err.message : err), true); }
+  });
+}
+if ($('uiClearBgBtn')) {
+  $('uiClearBgBtn').addEventListener('click', async () => {
+    try {
+      const r = await api.uiClearBackground?.();
+      if (r && r.ok) { uiPrefs = r.prefs; applyUiPrefs(uiPrefs); setMsg('uiPrefsMsg', '背景已清除'); }
+      else setMsg('uiPrefsMsg', (r && r.reason) || '清除失败', true);
+    } catch (err) { setMsg('uiPrefsMsg', '清除失败：' + (err && err.message ? err.message : err), true); }
+  });
+}
+if ($('uiResetBtn')) {
+  $('uiResetBtn').addEventListener('click', async () => {
+    try {
+      const r = await api.uiReset?.();
+      if (r && r.ok) { uiPrefs = r.prefs; applyUiPrefs(uiPrefs); setMsg('uiPrefsMsg', '已恢复默认外观'); }
+      else setMsg('uiPrefsMsg', (r && r.reason) || '恢复失败', true);
+    } catch (err) { setMsg('uiPrefsMsg', '恢复失败：' + (err && err.message ? err.message : err), true); }
+  });
+}
+if ($('uiBgFit')) $('uiBgFit').addEventListener('change', () => { saveUiPrefs({ bgFit: $('uiBgFit').value }); });
+for (const [id, key] of [['uiBgBlur', 'bgBlur'], ['uiBgDim', 'bgDim'], ['uiCardOpacity', 'cardOpacity']]) {
+  const node = $(id);
+  if (!node) continue;
+  node.addEventListener('input', () => { previewUiPrefs({ [key]: Number(node.value) }); });
+  node.addEventListener('change', () => { saveUiPrefs({ [key]: Number(node.value) }); });
+}
+
 const CFG_IDS = {
   downloader: 'cfgDownloader', savePath: 'cfgSavePath', checkIntervalMinutes: 'cfgCheckInterval', namePreference: 'cfgNamePreference',
   bitcometBase: 'cfgBitcometBase', bitcometUser: 'cfgBitcometUser', bitcometPassword: 'cfgBitcometPassword',
@@ -2531,6 +2726,45 @@ if ($('cfgFloatEnabled')) {
   }
 }
 
+
+/* ---- 更新偏好（静默安装）/ 更新缓存（0.4.4） ---- */
+
+async function refreshUpdatePrefs() {
+  if (!api.appUpdatePrefsGet) return;
+  try { const r = await api.appUpdatePrefsGet(); if (r && r.ok) { const cb = $('cfgUpdateSilent'); if (cb) cb.checked = Boolean(r.silentInstall); } } catch { /* ignore */ }
+}
+if ($('cfgUpdateSilent')) {
+  $('cfgUpdateSilent').addEventListener('change', async () => {
+    const cb = $('cfgUpdateSilent'); const want = cb.checked;
+    try {
+      const r = await api.appUpdatePrefsSet({ silentInstall: want });
+      if (r && r.ok) { cb.checked = Boolean(r.silentInstall); setMsg('cfgUpdatePrefsMsg', r.silentInstall ? '已开启静默安装（实验性）' : '已关闭静默安装，保留安装向导'); }
+      else { cb.checked = !want; setMsg('cfgUpdatePrefsMsg', (r && r.reason) || '保存失败', true); }
+    } catch (err) { cb.checked = !want; setMsg('cfgUpdatePrefsMsg', '保存失败：' + (err && err.message ? err.message : err), true); }
+  });
+}
+async function refreshUpdateCacheInfo() {
+  if (!api.appUpdateCacheInfo) return;
+  try {
+    const r = await api.appUpdateCacheInfo();
+    if (r && r.ok) {
+      const node = $('appUpdateCacheInfo'); const btn = $('appUpdateCacheClearBtn');
+      if (node) node.textContent = `更新缓存：${(r.bytes || 0) > 0 ? fmtBytes(r.bytes) : '0 B'}${r.files ? '（' + r.files + ' 个文件）' : ''} · ${r.clearable ? '可清理' : '更新下载中 / 待安装，暂不可清理'}`;
+      if (btn) btn.disabled = !r.clearable || !r.exists;
+    }
+  } catch { /* ignore */ }
+}
+if ($('appUpdateCacheClearBtn')) {
+  $('appUpdateCacheClearBtn').addEventListener('click', async () => {
+    const btn = $('appUpdateCacheClearBtn'); btn.disabled = true;
+    try {
+      const r = await api.appUpdateCacheClear();
+      if (r && r.ok) setMsg('appUpdateCacheInfo', `已清理更新缓存，释放 ${(r.freedBytes || 0) > 0 ? fmtBytes(r.freedBytes) : '0 B'}`);
+      else setMsg('appUpdateCacheInfo', (r && r.reason) || '清理失败', true);
+    } catch (err) { setMsg('appUpdateCacheInfo', '清理失败：' + (err && err.message ? err.message : err), true); }
+  });
+}
+
 /* ---- 自动检查提示 / 应用更新 / 媒体库运维 ---- */
 
 function updateAutoCheckInfo() {
@@ -2600,6 +2834,7 @@ function renderAppUpdate(st) {
   else if (st.state === 'downloading') msg.textContent = `下载中… ${st.percent || 0}%`;
   else if (st.state === 'downloaded') { msg.textContent = `新版本 v${st.version || ''} 已下载，重启后安装`; ib.classList.remove('hidden'); }
   else if (st.state === 'error') { msg.textContent = '检查失败：' + (st.message || ''); ib.classList.add('hidden'); }
+  refreshUpdateCacheInfo();
 }
 
 $('appUpdateBtn').addEventListener('click', async () => {
@@ -2737,6 +2972,9 @@ api.onToolUpdateProgress((p) => {
     updateBiliBtn();
     updateAutoCheckInfo();
     refreshFloatEnabled();
+    loadUiPrefs();
+    refreshUpdatePrefs();
+    refreshUpdateCacheInfo();
     renderLibSelect();
     refreshSubs();
     refreshUpdates();

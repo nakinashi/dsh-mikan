@@ -58,6 +58,24 @@ contextBridge.exposeInMainWorld('dshMikan', {
   appUpdateCheck: () => ipcRenderer.invoke('app:updateCheck'),
   appUpdateInstall: () => ipcRenderer.invoke('app:updateInstall'),
   appUpdateState: () => ipcRenderer.invoke('app:updateState'),
+  appUpdatePrefsGet: () => ipcRenderer.invoke('app:updatePrefsGet'),
+  appUpdatePrefsSet: (patch) => ipcRenderer.invoke('app:updatePrefsSet', patch),
+  appUpdateCacheInfo: () => ipcRenderer.invoke('app:updateCacheInfo'),
+  appUpdateCacheClear: () => ipcRenderer.invoke('app:updateCacheClear'),
+  windowMinimize: () => ipcRenderer.send('window:minimize'),
+  windowClose: () => ipcRenderer.send('window:close'),
+  windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
+  windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  onWindowMaximized: (cb) => {
+    const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };
+    ipcRenderer.on('window:maximized', l);
+    return () => ipcRenderer.removeListener('window:maximized', l);
+  },
+  uiGetPrefs: () => ipcRenderer.invoke('ui:get'),
+  uiSetPrefs: (patch) => ipcRenderer.invoke('ui:set', patch),
+  uiPickBackground: () => ipcRenderer.invoke('ui:pickBackground'),
+  uiClearBackground: () => ipcRenderer.invoke('ui:clearBackground'),
+  uiReset: () => ipcRenderer.invoke('ui:reset'),
   toolUpdatesCheck: () => ipcRenderer.invoke('tools:updateCheck'),
   toolUpdatesRun: () => ipcRenderer.invoke('tools:updateRun'),
   onToolUpdateProgress: (cb) => {
@@ -94,9 +112,16 @@ contextBridge.exposeInMainWorld('dshMikan', {
     ipcRenderer.on('app:switch-tab', listener);
     return () => ipcRenderer.removeListener('app:switch-tab', listener);
   },
+  onOpenAgentSettings: (cb) => {
+    const listener = () => { try { cb(); } catch { /* ignore */ } };
+    ipcRenderer.on('app:open-agent-settings', listener);
+    return () => ipcRenderer.removeListener('app:open-agent-settings', listener);
+  },
   floatHover: (target, hover) => ipcRenderer.send('float:hover', { target, hover: Boolean(hover) }),
   floatTogglePin: () => ipcRenderer.send('float:togglePin'),
   floatOpenMain: (tab) => ipcRenderer.send('float:openMain', { tab: tab || 'follow' }),
+  floatOpenAgentSettings: () => ipcRenderer.send('float:openAgentSettings'),
+  floatApplyTheme: (theme) => ipcRenderer.send('float:applyTheme', theme),
   floatGetPos: () => ipcRenderer.invoke('float:getPos'),
   floatSetPos: (x, y) => ipcRenderer.send('float:setPos', { x, y }),
   floatDragStart: () => ipcRenderer.send('float:dragStart'),
@@ -122,6 +147,11 @@ contextBridge.exposeInMainWorld('dshMikan', {
     const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };
     ipcRenderer.on('float:panel-side', l);
     return () => ipcRenderer.removeListener('float:panel-side', l);
+  },
+  onFloatTheme: (cb) => {
+    const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };
+    ipcRenderer.on('float:theme', l);
+    return () => ipcRenderer.removeListener('float:theme', l);
   },
   onFloatUnread: (cb) => {
     const l = (_event, d) => { try { cb(d); } catch { /* ignore */ } };

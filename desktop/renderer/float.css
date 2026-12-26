@@ -276,3 +276,13 @@ body[data-side="bottom"] .bubble-tail { bottom: 4px; left: calc(12px + var(--tai
 .fbtn:disabled { opacity: .45; cursor: default; }
 .fbtn.ghost { background: #fff; }
 .fchat-notice { flex: 0 0 auto; min-height: 15px; font-size: 11px; color: #a33e3e; padding-top: 3px; white-space: pre-wrap; word-break: break-word; }
+
+/* 0.4.4：悬浮窗气泡跟随主题主色 */
+:root { --float-accent: #f0a53a; }
+.ftabbtn.active { background: color-mix(in srgb, var(--float-accent) 48%, #fffdf4); }
+.fbtn { background: var(--float-accent); }
+.fmsg-type, .bubble-badge { background: color-mix(in srgb, var(--float-accent) 55%, #fffdf4); }
+.fchat-msg.user { background: color-mix(in srgb, var(--float-accent) 42%, #fffdf4); }
+.fdl-bar-fill { background: var(--float-accent); }
+.fmsg.unread { border-color: var(--float-accent); box-shadow: 2px 2px 0 color-mix(in srgb, var(--float-accent) 35%, transparent); }
+.fhint .fbtn { margin-top: 8px; display: inline-block; }

@@ -24,7 +24,7 @@ const MAX_MESSAGES = 60;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, getAria2, service, openMain, showWindowMenu = null, onEnabledChange = null }) {
+export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, getAria2, service, openMain, showWindowMenu = null, onEnabledChange = null, openAgentSettings = null }) {
   const posFile = path.join(baseDir, 'float-pos.json');
   const msgFile = path.join(baseDir, 'float-messages.json');
   const prefFile = path.join(baseDir, 'float-prefs.json');
@@ -51,6 +51,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     lastStatuses: new Map(),
     lastUpdateSig: '',
     lastAppUpdateKey: '',
+    theme: { accent: '#f0a53a', dark: true },
   };
 
   function loadPrefs() {
@@ -340,6 +341,11 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       hidePanel();
       try { openMain(payload.tab || 'follow'); } catch { /* ignore */ }
     });
+    ipcMain.on('float:openAgentSettings', () => {
+      state.pinned = false;
+      hidePanel();
+      try { openAgentSettings?.(); } catch { /* ignore */ }
+    });
     ipcMain.on('float:setPos', (_e, payload = {}) => {
       const x = Number(payload.x); const y = Number(payload.y);
       if (Number.isFinite(x) && Number.isFinite(y)) setIconPos(x, y);
@@ -348,6 +354,11 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
     ipcMain.on('float:dragMove', () => dragMove());
     ipcMain.on('float:dragEnd', () => dragEnd());
     ipcMain.handle('float:getPos', () => ({ ok: true, ...state.pos }));
+    ipcMain.on('float:applyTheme', (_e, theme = {}) => {
+      const accent = /^#[0-9a-fA-F]{6}$/.test(String(theme && theme.accent || '')) ? String(theme.accent) : '#f0a53a';
+      state.theme = { accent, dark: theme.dark !== false };
+      sendToPanel('float:theme', state.theme);
+    });
     ipcMain.handle('float:getEnabled', () => ({ ok: true, enabled: state.enabled }));
     ipcMain.handle('float:setEnabled', (_e, enabled) => { setEnabled(Boolean(enabled)); return { ok: true, enabled: state.enabled }; });
     ipcMain.handle('float:getMessages', () => ({ ok: true, messages: state.messages, unread: unreadCount() }));
@@ -403,6 +414,7 @@ export function createFloat({ baseDir, rendererDir, preloadPath, smoke = false, 
       state.panelReady = true;
       sendMessages();
       sendToPanel('float:panel-side', { side: state.side, tail: state.tail });
+      sendToPanel('float:theme', state.theme);
       if ((state.pendingShow || state.pinned) && state.enabled) {
         state.pendingShow = false;
         showPanel(state.tab, { pin: state.pinned });

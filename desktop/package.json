@@ -1,6 +1,6 @@
 {
   "name": "dsh-mikan-desktop",
-  "version": "0.4.4-beta.1",
+  "version": "0.4.4-beta.2",
   "private": true,
   "description": "追番助手（dsh-mikan 桌面端）：追番、搜索、点单下载、媒体库整理与压制、Agent、内置 aria2c 下载器与悬浮窗",
   "type": "module",

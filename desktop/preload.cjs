@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('dshMikan', {
 
   // 应用自动更新
   appUpdateCheck: () => ipcRenderer.invoke('app:updateCheck'),
+  appUpdateCheckPrerelease: () => ipcRenderer.invoke('app:updateCheckPrerelease'),
   appUpdateInstall: () => ipcRenderer.invoke('app:updateInstall'),
   appUpdateState: () => ipcRenderer.invoke('app:updateState'),
   appUpdatePrefsGet: () => ipcRenderer.invoke('app:updatePrefsGet'),

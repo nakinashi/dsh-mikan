@@ -120,7 +120,6 @@
           <span id="agentModelLabel" class="pair-meta agent-model-label">未配置模型</span>
           <button id="agentSettingsBtn" class="btn small" type="button">模型设置</button>
         </div>
-        <p class="hint">对话由你自己填写的 API 驱动（支持 OpenAI 兼容的 DeepSeek / 豆包 / Kimi / 千问 / GPT / Gemini 等）；只读查询自动执行，任何写操作都会先弹出确认，由你点「允许」后才会执行。</p>
       </section>
       <section id="agentOnboard" class="card agent-onboard hidden">
         <div class="row">
@@ -341,6 +340,7 @@
         <h2 class="h2">应用更新（追番助手 <span id="appVer"></span>）</h2>
         <div class="row">
           <button id="appUpdateBtn" class="btn primary" type="button">检查应用更新</button>
+          <button id="appUpdatePreBtn" class="btn ghost" type="button">获取预发布版本</button>
           <button id="appUpdateInstallBtn" class="btn accent hidden" type="button">重启并安装更新</button>
           <span id="appUpdateMsg" class="pair-meta"></span>
         </div>
@@ -352,7 +352,7 @@
           <button id="appUpdateCacheClearBtn" class="btn ghost small" type="button">清理更新缓存</button>
           <span id="appUpdateCacheInfo" class="pair-meta"></span>
         </div>
-        <p class="hint">安装版会在后台自动检查并下载新版本（启动 20 秒后一次，之后每 6 小时一次），退出时自动安装；免装 zip 需手动换新包。发布到 GitHub Releases（带 latest.yml）之后才会检查到新版本。更新包缓存在 %LOCALAPPDATA%\dsh-mikan-desktop-updater，只保留当前一份 installer.exe；更新重装后会自动清理旧缓存，也可点上方按钮手动清理（下载中 / 待安装时不可清理）。</p>
+        <p class="hint">安装版会在后台自动检查并下载正式新版本（启动 20 秒后一次，之后每 6 小时一次），退出时自动安装；点「获取预发布版本」可手动检查并安装最新的 beta（Pre-release），平时不会自动推送 beta。免装 zip 需手动换新包。发布到 GitHub Releases（带 latest.yml）之后才会检查到新版本。更新包缓存在 %LOCALAPPDATA%\dsh-mikan-desktop-updater，只保留当前一份 installer.exe；更新重装后会自动清理旧缓存，也可点上方按钮手动清理（下载中 / 待安装时不可清理）。</p>
       </section>
       <section class="card">
         <h2 class="h2">下载器</h2>
@@ -430,7 +430,7 @@
           <label class="field"><span class="lbl">背景遮罩（0–80%）</span><input id="uiBgDim" class="input" type="range" min="0" max="80" step="1"></label>
           <label class="field"><span class="lbl">卡片不透明度（40–100%）</span><input id="uiCardOpacity" class="input" type="range" min="40" max="100" step="1"></label>
         </div>
-        <p class="hint">背景图片（png / jpg / webp / gif / bmp，最大 30 MB）会复制到桌面端应用数据目录，原图移走也不会丢；模糊 / 遮罩 / 卡片不透明度可调，保证文字清晰。悬浮窗气泡共用颜色主题。</p>
+        <p class="hint">背景图片（png / jpg / webp / gif / bmp，最大 30 MB）会复制到桌面端应用数据目录，原图移走也不会丢；卡片不透明度作为基准，外层容器更透、内层条目更实、输入框 / 按钮 / 弹窗保持清晰；深色底配浅字、浅色底配深字。悬浮窗气泡共用颜色主题。</p>
       </section>
       <section class="card">
         <h2 class="h2">工具路径（留空 = 自动，内置优先）</h2>

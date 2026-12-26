@@ -2850,6 +2850,29 @@ $('appUpdateBtn').addEventListener('click', async () => {
     setMsg('appUpdateMsg', '检查失败：' + (err && err.message ? err.message : err), true);
   }
 });
+if ($('appUpdatePreBtn')) {
+  $('appUpdatePreBtn').addEventListener('click', async () => {
+    const btn = $('appUpdatePreBtn');
+    btn.disabled = true;
+    setMsg('appUpdateMsg', '正在检查预发布版本…');
+    try {
+      const r = await api.appUpdateCheckPrerelease?.();
+      if (!r || !r.ok) {
+        if (r && r.busy) setMsg('appUpdateMsg', '正在检查更新，请稍候…');
+        else setMsg('appUpdateMsg', (r && r.reason) || '获取预发布版本失败', true);
+        return;
+      }
+      if (r.state === 'not-available') setMsg('appUpdateMsg', '暂无可用的预发布版本（已是最新）');
+      else if (r.state === 'downloaded') renderAppUpdate({ state: 'downloaded', version: r.latest });
+      else if (r.state === 'available' || r.state === 'downloading') setMsg('appUpdateMsg', `发现预发布版本 v${r.latest || ''}，正在下载…`);
+      else setMsg('appUpdateMsg', `已检查最新预发布版本 v${r.latest || ''}`);
+    } catch (err) {
+      setMsg('appUpdateMsg', '获取预发布版本失败：' + (err && err.message ? err.message : err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
 $('appUpdateInstallBtn').addEventListener('click', async () => {
   setMsg('appUpdateMsg', '正在退出并安装更新…');
   try {

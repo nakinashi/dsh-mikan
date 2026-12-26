@@ -853,6 +853,7 @@ function registerIpc() {
   /* ================= 应用自动更新（electron-updater） ================= */
 
   handle('app:updateCheck', async () => runAppUpdateCheck('ipc'));
+  handle('app:updateCheckPrerelease', async () => runAppUpdateCheck('ipc', { prerelease: true }));
   handle('app:updateInstall', async () => {
     if (!app.isPackaged) return { ok: false, reason: '开发模式不安装更新' };
     if (!appUpdateDownloaded) return { ok: false, reason: '还没有下载好更新' };
@@ -1096,22 +1097,33 @@ function setupAutoUpdater() {
   } catch { /* 自动更新不可用不影响使用 */ }
 }
 
-async function runAppUpdateCheck(source = 'manual') {
+async function runAppUpdateCheck(source = 'manual', opts = {}) {
+  const prerelease = Boolean(opts && opts.prerelease);
   if (!app.isPackaged) return { ok: false, reason: '开发模式不检查应用更新（安装版 / 免装包才会检查）' };
   if (appUpdateBusy) return { ok: true, busy: true, state: appUpdateStatus.state };
+  if (prerelease && appUpdateDownloaded) return { ok: false, reason: '已有下载好的更新，请先重启并安装，再获取预发布版本' };
+  if (prerelease && appUpdateStatus.state === 'downloading') return { ok: false, reason: '更新正在下载中，请等下载完成或重启后再试' };
   appUpdateBusy = true;
+  let prevAllowPrerelease = false;
   try {
+    if (prerelease) {
+      try { prevAllowPrerelease = Boolean(autoUpdater.allowPrerelease); autoUpdater.allowPrerelease = true; } catch { /* ignore */ }
+    }
     const r = await autoUpdater.checkForUpdates();
     if (!r) {
       sendUpdateStatus({ state: 'error', message: '当前环境不支持自动更新' });
       return { ok: false, reason: '当前环境不支持自动更新' };
     }
-    return { ok: true, latest: r.updateInfo?.version || '', current: app.getVersion(), state: appUpdateStatus.state };
+    return { ok: true, latest: r.updateInfo?.version || '', current: app.getVersion(), state: appUpdateStatus.state, prerelease };
   } catch (err) {
     sendUpdateStatus({ state: 'error', message: zhError(err) });
     if (source === 'tray') notify({ title: '追番助手', body: '检查应用更新失败：' + zhError(err) });
-    return { ok: false, reason: zhError(err) };
+    return { ok: false, reason: (prerelease ? '获取预发布版本失败：' : '') + zhError(err) };
   } finally {
+    if (prerelease) {
+      // 预发布检查只对本次点击生效：检查完成后恢复，后续自动检查仍只走正式 latest
+      try { autoUpdater.allowPrerelease = prevAllowPrerelease; } catch { /* ignore */ }
+    }
     appUpdateBusy = false;
   }
 }
@@ -1857,6 +1869,96 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
         };
         console.log('DSH_MIKAN_SMOKE_UI044 ' + JSON.stringify({ guard, stage1, float1, stage2, float2, files }));
       } catch (err) { console.error('[dsh-mikan] smoke extra(ui044) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'ui044b2') {
+      try {
+        const fsmod = await import('node:fs');
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const evalMain = (code) => mainWindow.webContents.executeJavaScript(code);
+        // 预置背景图 + 羊皮纸主题 + 默认卡片不透明度，验证层级透明度与文字对比度
+        fsmod.writeFileSync(path.join(BASE_DIR, 'ui-background.png'), fsmod.readFileSync(path.join(ROOT, 'assets', 'mikan.png')));
+        uiPrefs = { ...UI_DEFAULTS, theme: 'paper', background: 'ui-background.png', bgFit: 'cover', bgBlur: 6, bgDim: 20, cardOpacity: 92 };
+        persistUiPrefs();
+        mainWindow.reload();
+        await sleep(2800);
+        const paper = await evalMain(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          document.querySelector('#tabs .tab[data-tab="follow"]').click();
+          await sleep(350);
+          const wrap = document.createElement('div'); wrap.id = '__testWeek'; wrap.className = 'card'; wrap.style.marginTop = '8px';
+          wrap.innerHTML = '<div class="week-col"><div class="week-item"><div class="week-item-title">测试番剧卡片</div><div class="week-item-sub">字幕组 · 已到 12 / 全番 12</div><div class="week-item-actions"><button class="btn small" type="button">静默</button></div></div></div>';
+          (document.getElementById('subWeek') || document.getElementById('tab-follow')).appendChild(wrap);
+          await sleep(150);
+          const cs = (s) => getComputedStyle(document.querySelector(s));
+          const alpha = (c) => { const m = c.match(/rgba\\([^)]*,\\s*([0-9.]+)\\)/); return m ? Number(m[1]) : 1; };
+          const out = { theme: document.documentElement.dataset.theme };
+          out.colors = {
+            card: cs('#__testWeek').backgroundColor, col: cs('#__testWeek .week-col').backgroundColor, item: cs('#__testWeek .week-item').backgroundColor,
+            itemText: cs('#__testWeek .week-item-title').color, subText: cs('#__testWeek .week-item-sub').color,
+            itemBtnBg: cs('#__testWeek .week-item .btn').backgroundColor, itemBtnText: cs('#__testWeek .week-item .btn').color,
+            inputBg: cs('#cfgProxy').backgroundColor, inputColor: cs('#cfgProxy').color, btnGhostColor: cs('#subRefreshBtn').color,
+          };
+          out.alphas = { card: alpha(out.colors.card), col: alpha(out.colors.col), item: alpha(out.colors.item) };
+          out.agentHintExists = Boolean(document.querySelector('#tab-agent .agent-head .hint'));
+          out.preBtn = Boolean(document.getElementById('appUpdatePreBtn'));
+          out.titlebarBg = getComputedStyle(document.getElementById('titlebar')).backgroundColor;
+          return out;
+        })()`);
+        if (process.env.DSH_MIKAN_SMOKE_THEME_SHOTS) {
+          try {
+            const shot = await mainWindow.webContents.capturePage();
+            fsmod.writeFileSync(process.env.DSH_MIKAN_SMOKE_THEME_SHOTS + '_paper.png', shot.toPNG());
+          } catch { /* ignore */ }
+        }
+        await evalMain(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          document.querySelector('#tabs .tab[data-tab="settings"]').click(); await sleep(300);
+          document.querySelector('#uiThemeList .theme-swatch[data-theme="sakura"]').click(); await sleep(350);
+          document.querySelector('#tabs .tab[data-tab="follow"]').click(); await sleep(350);
+          return true;
+        })()`);
+        await evalMain(`(() => {
+          if (!document.getElementById('__testWeek')) {
+            const wrap = document.createElement('div'); wrap.id = '__testWeek'; wrap.className = 'card'; wrap.style.marginTop = '8px';
+            wrap.innerHTML = '<div class="week-col"><div class="week-item"><div class="week-item-title">测试番剧卡片</div><div class="week-item-sub">字幕组 · 已到 12 / 全番 12</div><div class="week-item-actions"><button class="btn small" type="button">静默</button></div></div></div>';
+            (document.getElementById('subWeek') || document.getElementById('tab-follow')).appendChild(wrap);
+          }
+          return true;
+        })()`);
+        const sakura = await evalMain(`(() => {
+          const cs = (s) => getComputedStyle(document.querySelector(s));
+          const alpha = (c) => { const m = c.match(/rgba\\([^)]*,\\s*([0-9.]+)\\)/); return m ? Number(m[1]) : 1; };
+          const out = { theme: document.documentElement.dataset.theme };
+          out.colors = { card: cs('#__testWeek').backgroundColor, col: cs('#__testWeek .week-col').backgroundColor, item: cs('#__testWeek .week-item').backgroundColor, itemText: cs('#__testWeek .week-item-title').color, subText: cs('#__testWeek .week-item-sub').color, itemBtnBg: cs('#__testWeek .week-item .btn').backgroundColor, itemBtnText: cs('#__testWeek .week-item .btn').color };
+          out.alphas = { card: alpha(out.colors.card), col: alpha(out.colors.col), item: alpha(out.colors.item) };
+          return out;
+        })()`);
+        if (process.env.DSH_MIKAN_SMOKE_THEME_SHOTS) {
+          try {
+            const shot = await mainWindow.webContents.capturePage();
+            fsmod.writeFileSync(process.env.DSH_MIKAN_SMOKE_THEME_SHOTS + '_sakura.png', shot.toPNG());
+          } catch { /* ignore */ }
+        }
+        console.log('DSH_MIKAN_SMOKE_UI044B2 ' + JSON.stringify({ paper, sakura }));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(ui044b2) failed:', err?.message || err); }
+    }
+    if (process.env.DSH_MIKAN_SMOKE_EXTRA === 'preCheckUi') {
+      try {
+        const r = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          document.querySelector('#tabs .tab[data-tab="settings"]').click();
+          await sleep(400);
+          const btn = document.getElementById('appUpdatePreBtn');
+          const out = { exists: Boolean(btn), api: typeof window.dshMikan.appUpdateCheckPrerelease };
+          if (btn) { btn.click(); await sleep(800); }
+          out.msg = document.getElementById('appUpdateMsg')?.textContent || '';
+          out.disabled = btn ? btn.disabled : null;
+          out.hasStableBtn = Boolean(document.getElementById('appUpdateBtn'));
+          out.hasInstallBtn = Boolean(document.getElementById('appUpdateInstallBtn'));
+          return out;
+        })()`);
+        console.log('DSH_MIKAN_SMOKE_PRECHECK ' + JSON.stringify(r));
+      } catch (err) { console.error('[dsh-mikan] smoke extra(preCheckUi) failed:', err?.message || err); }
     }
     if (process.env.DSH_MIKAN_SMOKE_SHOT) {
       try {
